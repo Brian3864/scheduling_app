@@ -448,6 +448,9 @@ STAGE_PHASE_COLUMNS = {
 # Original hand-picked phase durations, used as a fallback wherever the stage log
 # is missing or has no matching rows (Advanced Interleaved adds a 7th,
 # Repressurization, which the log has no equivalent column for at all).
+# Scheduling resolution: durations can have one decimal place (0.1 min).
+TICKS_PER_MINUTE = 10
+
 CORE_PHASE_FALLBACK_DURATIONS = {
     "Adsorption": 25, "Evacuation": 7, "NCG Purging": 2,
     "Heating": 20, "CO2 Purging": 40, "Cooling": 30,
@@ -567,7 +570,17 @@ def get_versioned_default_table(state_key, expected_columns, version, build_fn):
     if needs_rebuild:
         st.session_state[state_key] = build_fn()
         st.session_state[version_key] = version
+    # Duration columns ("... (min)") are stored as decimals so the table editor
+    # accepts values like 49.9 instead of forcing whole minutes.
+    table = st.session_state[state_key]
+    minute_cols = [c for c in table.columns if str(c).endswith("(min)")]
+    if any(table[c].dtype.kind != "f" for c in minute_cols):
+        st.session_state[state_key] = table.astype({c: float for c in minute_cols})
     return st.session_state[state_key]
+
+def duration_minutes(value):
+    """A duration cell as minutes, to the scheduler's 0.1-minute resolution."""
+    return round(float(value), 1)
 
 st.sidebar.markdown("### ℹ️ Guide")
 st.sidebar.markdown("""
@@ -1518,14 +1531,14 @@ with tab3:
             hide_index=True,
             column_config={
                 "Phase": st.column_config.TextColumn("Phase", disabled=True),
-                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0, max_value=240, default=25, required=True),
-                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0, max_value=240, default=25, required=True),
+                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", default=25.0, required=True),
+                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", default=25.0, required=True),
             },
             key="phase_durations_editor_tab3",
         )
         st.session_state.phase_durations_tab3 = phase_edited
-        grp_a = {phase: int(phase_edited.loc[phase_edited["Phase"] == phase, "Group A (min)"].iloc[0]) for phase in PHASES}
-        grp_b = {phase: int(phase_edited.loc[phase_edited["Phase"] == phase, "Group B (min)"].iloc[0]) for phase in PHASES}
+        grp_a = {phase: duration_minutes(phase_edited.loc[phase_edited["Phase"] == phase, "Group A (min)"].iloc[0]) for phase in PHASES}
+        grp_b = {phase: duration_minutes(phase_edited.loc[phase_edited["Phase"] == phase, "Group B (min)"].iloc[0]) for phase in PHASES}
         PHASE_DURATIONS = grp_a
         PHASE_DURATIONS_BY_GROUP = {"A": grp_a, "B": grp_b}
 
@@ -1580,7 +1593,7 @@ with tab3:
 
         def adjusted_duration(phase, base_duration):
             """Pass-through hook for per-phase duration tweaks; currently just returns the base duration unchanged."""
-            return int(base_duration)
+            return float(base_duration)
 
         # Idle time required between specific phase transitions (in minutes)
         PHASE_GAPS = {
@@ -1699,14 +1712,14 @@ with tab3:
             hide_index=True,
             column_config={
                 "Phase": st.column_config.TextColumn("Phase", disabled=True),
-                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0, max_value=240, required=True),
-                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0, max_value=240, required=True),
+                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
             },
             key="phase_durations_editor_tab3_44",
         )
         st.session_state.phase_durations_tab3_44 = phase_edited_44
-        grp_a_44 = {phase: int(phase_edited_44.loc[phase_edited_44["Phase"] == phase, "Group A (min)"].iloc[0]) for phase in PHASES}
-        grp_b_44 = {phase: int(phase_edited_44.loc[phase_edited_44["Phase"] == phase, "Group B (min)"].iloc[0]) for phase in PHASES}
+        grp_a_44 = {phase: duration_minutes(phase_edited_44.loc[phase_edited_44["Phase"] == phase, "Group A (min)"].iloc[0]) for phase in PHASES}
+        grp_b_44 = {phase: duration_minutes(phase_edited_44.loc[phase_edited_44["Phase"] == phase, "Group B (min)"].iloc[0]) for phase in PHASES}
         PHASE_DURATIONS_44 = grp_a_44
         PHASE_DURATIONS_BY_GROUP_44 = {"A": grp_a_44, "B": grp_b_44}
 
@@ -1821,14 +1834,14 @@ with tab3:
             hide_index=True,
             column_config={
                 "Phase": st.column_config.TextColumn("Phase", disabled=True),
-                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0, max_value=240, required=True),
-                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0, max_value=240, required=True),
+                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
             },
             key="phase_durations_editor_tab3_22",
         )
         st.session_state.phase_durations_tab3_22 = phase_edited_22
-        grp_a_22 = {phase: int(phase_edited_22.loc[phase_edited_22["Phase"] == phase, "Group A (min)"].iloc[0]) for phase in PHASES}
-        grp_b_22 = {phase: int(phase_edited_22.loc[phase_edited_22["Phase"] == phase, "Group B (min)"].iloc[0]) for phase in PHASES}
+        grp_a_22 = {phase: duration_minutes(phase_edited_22.loc[phase_edited_22["Phase"] == phase, "Group A (min)"].iloc[0]) for phase in PHASES}
+        grp_b_22 = {phase: duration_minutes(phase_edited_22.loc[phase_edited_22["Phase"] == phase, "Group B (min)"].iloc[0]) for phase in PHASES}
         PHASE_DURATIONS_22 = grp_a_22
         PHASE_DURATIONS_BY_GROUP_22 = {"A": grp_a_22, "B": grp_b_22}
 
@@ -1986,14 +1999,14 @@ with tab3:
             hide_index=True,
             column_config={
                 "Phase": st.column_config.TextColumn("Phase", disabled=True),
-                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0, max_value=240, required=True),
-                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0, max_value=240, required=True),
+                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
             },
             key="phase_durations_editor_tab3_66",
         )
         st.session_state.phase_durations_tab3_66 = adv_phase_table_66
-        grp_a_66 = {phase: int(adv_phase_table_66.loc[adv_phase_table_66["Phase"] == phase, "Group A (min)"].iloc[0]) for phase in PHASES}
-        grp_b_66 = {phase: int(adv_phase_table_66.loc[adv_phase_table_66["Phase"] == phase, "Group B (min)"].iloc[0]) for phase in PHASES}
+        grp_a_66 = {phase: duration_minutes(adv_phase_table_66.loc[adv_phase_table_66["Phase"] == phase, "Group A (min)"].iloc[0]) for phase in PHASES}
+        grp_b_66 = {phase: duration_minutes(adv_phase_table_66.loc[adv_phase_table_66["Phase"] == phase, "Group B (min)"].iloc[0]) for phase in PHASES}
         PHASE_DURATIONS_66 = grp_a_66
         PHASE_DURATIONS_BY_GROUP_66 = {"A": grp_a_66, "B": grp_b_66}
 
@@ -2065,9 +2078,16 @@ with tab3:
         while another group's first Adsorption is in progress. Every cycle after the first runs
         the full Adsorption→Cooling sequence as normal."""
         modules = modules_to_run if modules_to_run is not None else list(MODULES)
+        # Time runs in ticks of 1/TICKS_PER_MINUTE minute so decimal durations
+        # (e.g. 49.9 min) are honoured; every input is converted to ticks here and
+        # every Start/End is converted back to minutes on the way out.
+        K = TICKS_PER_MINUTE
+        def to_ticks(minutes):
+            return int(round(float(minutes) * K))
+        TOTAL = TOTAL_MINUTES * K
         # Arrays/fit checks run past the operating period so a cycle can start
         # before the end of the day and finish after it.
-        horizon = 2 * TOTAL_MINUTES + 1
+        horizon = 2 * TOTAL + 1
         preloaded_groups = preloaded_groups or set()
         module_first_cycle_done = {mod: False for mod in modules}
         resource_usage = {phase: np.zeros(horizon, dtype=int) for phase in PHASES}
@@ -2080,54 +2100,57 @@ with tab3:
         }
 
         for mod in modules:
-            module_timers[mod] = module_delays_config.get(mod, 0)
+            module_timers[mod] = to_ticks(module_delays_config.get(mod, 0))
         
         schedule = []
         # When per-group durations are off, fix Adsorption to same value for all modules
-        adsorption_dur_uniform = int(phase_durations_config["Adsorption"]) if not phase_durations_by_group else None
+        adsorption_dur_uniform = to_ticks(phase_durations_config["Adsorption"]) if not phase_durations_by_group else None
 
-        def can_allocate_internal(phase, start, duration, current_resource_state):
-            """True if this phase has spare shared-resource capacity for the whole
+        def _last_blocked(mask):
+            hits = np.flatnonzero(mask)
+            return int(hits[-1]) if len(hits) else -1
+
+        def blocked_offset(phase, start, duration, current_resource_state):
+            """-1 if this phase has spare shared-resource capacity for the whole
             [start, start+duration) window, under the given desorption mode's rules
             (Adsorption's own cap, Baseline's per-phase caps, Interleaved's shared
             Evacuation/Cooling and NCG+Heating+CO2 pools, or Concurrent's single
-            desorption-wide cap)."""
+            desorption-wide cap). Otherwise the offset (from `start`) of the LAST
+            blocked tick in the window: no start before start + offset + 1 can fit,
+            so a search can jump straight there instead of stepping one tick at a time."""
             end_time = start + duration
             if end_time > horizon or start < 0:
-                return False
+                return max(duration, 1)
             end_safe = min(end_time, horizon)  # clamp for array bounds (indices 0..horizon-1)
             # Adsorption: always per-phase capacity from table
             if phase == "Adsorption":
-                return bool(np.all(current_resource_state[phase][start:end_safe] < resource_limits_config[phase]))
-            # Baseline mode: no sharing—each phase has its own capacity
+                return _last_blocked(current_resource_state[phase][start:end_safe] >= resource_limits_config[phase])
+            # Baseline mode: no sharing - each phase has its own capacity
             if baseline_mode and current_desorption_mode == "Interleaved":
                 if phase in ("Evacuation", "Cooling"):
-                    return bool(np.all(current_resource_state[phase][start:end_safe] < shared_evac_cooling_cap))
+                    return _last_blocked(current_resource_state[phase][start:end_safe] >= shared_evac_cooling_cap)
                 if phase in ("NCG Purging", "Heating", "CO2 Purging"):
-                    return bool(np.all(current_resource_state[phase][start:end_safe] < shared_purge_heat_co2_cap))
-                return True
-            # Interleaved: shared resource groups
+                    return _last_blocked(current_resource_state[phase][start:end_safe] >= shared_purge_heat_co2_cap)
+                return -1
+            # Interleaved: shared resource groups. Evacuation and Cooling are
+            # independent; each stays within its own allowed capacity.
             if current_desorption_mode == "Interleaved":
-                  # Evacuation and Cooling are now independent.
-                  # They can run at the same time, as long as each phase stays
-                 # within its own allowed capacity.
                 if phase == "Evacuation":
-                   return bool(np.all(current_resource_state["Evacuation"][start:end_safe] < shared_evac_cooling_cap))
-
-                    # if phase == "Cooling":
-                    # return bool(np.all(current_resource_state["Cooling"][start:end_safe] < shared_evac_cooling_cap))
-
+                    return _last_blocked(current_resource_state["Evacuation"][start:end_safe] >= shared_evac_cooling_cap)
                 if phase in ("NCG Purging", "Heating", "CO2 Purging"):
                     purge_heat_co2_phases = ("NCG Purging", "Heating", "CO2 Purging")
                     combined = sum(current_resource_state[p][start:end_safe] for p in purge_heat_co2_phases)
-                    return bool(np.all(combined < shared_purge_heat_co2_cap))
+                    return _last_blocked(combined >= shared_purge_heat_co2_cap)
             # Concurrent: per-phase caps ignored for desorption phases; concurrent_desorption_cap gates Evacuation start
             if current_desorption_mode == "Concurrent" and phase == "Evacuation":
                 desorption_phases_plus_cooling = list(DESORPTION_PHASES) + ["Cooling"]
                 total_in_desorption = sum(current_resource_state[p][start:end_safe] for p in desorption_phases_plus_cooling)
-                if np.any(total_in_desorption >= concurrent_desorption_cap):
-                    return False
-            return True
+                return _last_blocked(total_in_desorption >= concurrent_desorption_cap)
+            return -1
+
+        def can_allocate_internal(phase, start, duration, current_resource_state):
+            """True if this phase fits in [start, start+duration) -- see blocked_offset."""
+            return blocked_offset(phase, start, duration, current_resource_state) < 0
 
         def reserve_internal(phase, start, duration, current_resource_state):
             """Occupy one capacity slot of this phase for every minute in [start, start+duration)."""
@@ -2185,11 +2208,11 @@ with tab3:
             if phase == "Adsorption" and adsorption_dur_uniform is not None:
                 return adsorption_dur_uniform
             base_dur = phase_durations_by_group[group_id][phase] if phase_durations_by_group else phase_durations_config[phase]
-            return adjusted_duration(phase, base_dur)
+            return to_ticks(adjusted_duration(phase, base_dur))
 
         def gap_after(phase):
             nxt = PHASES.index(phase) + 1
-            return PHASE_GAPS.get((phase, PHASES[nxt]), 0) if nxt < len(PHASES) else 0
+            return to_ticks(PHASE_GAPS.get((phase, PHASES[nxt]), 0)) if nxt < len(PHASES) else 0
 
         def chain_layout(start, group_id):
             layout, t0 = [], start
@@ -2199,15 +2222,19 @@ with tab3:
                 t0 += d + gap_after(p)
             return layout
 
-        def chain_fits(layout, group_id):
+        def chain_shift_needed(layout, group_id):
+            """0 if the NCG -> Heating -> CO2 block fits as laid out; otherwise how far
+            the block's start must move at least before it could fit."""
+            shift = 0
             for p, s, e in layout:
-                if not can_allocate_internal(p, s, e - s, resource_usage):
-                    return False
-                if group_exclusive_chain and any(
-                    np.any(usage[s:e] > 0) for g, usage in chain_by_group.items() if g != group_id
-                ):
-                    return False
-            return True
+                off = blocked_offset(p, s, e - s, resource_usage)
+                if group_exclusive_chain:
+                    for g, usage in chain_by_group.items():
+                        if g != group_id:
+                            off = max(off, _last_blocked(usage[s:e] > 0))
+                if off >= 0:
+                    shift = max(shift, off + 1)
+            return shift
 
         def cooling_segments_from(start, duration):
             """Split a Cooling run around any Evacuation already booked during it, so
@@ -2262,7 +2289,7 @@ with tab3:
             mod = min(active, key=lambda m: (module_timers[m], module_last_chain_end[m], m))
             open_cooling.pop(mod, None)
             t = module_timers[mod]
-            if t >= TOTAL_MINUTES:
+            if t >= TOTAL:
                 active.discard(mod)
                 continue
             group_id = group_of[mod]
@@ -2274,14 +2301,15 @@ with tab3:
 
             if phase == CHAIN[0]:
                 layout, start = None, t
-                while start < TOTAL_MINUTES:
+                while start < TOTAL:
                     candidate = chain_layout(start, group_id)
                     if candidate[-1][2] > horizon:
                         break
-                    if chain_fits(candidate, group_id):
+                    shift = chain_shift_needed(candidate, group_id)
+                    if shift == 0:
                         layout = candidate
                         break
-                    start += 1
+                    start += shift
                 if layout is None:
                     active.discard(mod)
                     continue
@@ -2296,12 +2324,12 @@ with tab3:
             elif phase == "Cooling":
                 duration = phase_duration(group_id, "Cooling")
                 attempt_start, conflict_hit, placed = t, False, False
-                while attempt_start < TOTAL_MINUTES and attempt_start + duration <= horizon:
+                while attempt_start < TOTAL and attempt_start + duration <= horizon:
                     if evac_cool_conflict_internal("Cooling", attempt_start, duration, resource_usage, mod):
                         # Cooling can't start during another module's Evacuation; jump
                         # ahead by the other group's Evacuation duration and retry.
                         other_group = "B" if group_id == "A" else "A"
-                        pause_minutes = int(
+                        pause_minutes = to_ticks(
                             phase_durations_by_group[other_group]["Evacuation"] if phase_durations_by_group
                             else phase_durations_config["Evacuation"]
                         )
@@ -2311,10 +2339,11 @@ with tab3:
                         evac_cool_stats["cooling_delay_minutes"] += pause_minutes
                         attempt_start += pause_minutes
                         continue
-                    if can_allocate_internal("Cooling", attempt_start, duration, resource_usage):
+                    off = blocked_offset("Cooling", attempt_start, duration, resource_usage)
+                    if off < 0:
                         placed = True
                         break
-                    attempt_start += 1
+                    attempt_start += off + 1
                 if not placed:
                     active.discard(mod)
                     continue
@@ -2329,10 +2358,12 @@ with tab3:
             else:
                 duration = phase_duration(group_id, phase)
                 attempt_start = t
-                while (attempt_start < TOTAL_MINUTES and attempt_start + duration <= horizon
-                       and not can_allocate_internal(phase, attempt_start, duration, resource_usage)):
-                    attempt_start += 1
-                if attempt_start >= TOTAL_MINUTES or attempt_start + duration > horizon:
+                while attempt_start < TOTAL and attempt_start + duration <= horizon:
+                    off = blocked_offset(phase, attempt_start, duration, resource_usage)
+                    if off < 0:
+                        break
+                    attempt_start += off + 1
+                if attempt_start >= TOTAL or attempt_start + duration > horizon:
                     active.discard(mod)
                     continue
                 reserve_internal(phase, attempt_start, duration, resource_usage)
@@ -2359,14 +2390,16 @@ with tab3:
         schedule = []
         for mod in modules:
             for cycle_no, c in enumerate(module_cycles[mod]):
-                complete = c["done"] and c["full"] and all(end <= TOTAL_MINUTES for _, _, end in c["phases"])
+                complete = c["done"] and c["full"] and all(end <= TOTAL for _, _, end in c["phases"])
                 for phase, start, end in c["phases"]:
-                    if start < TOTAL_MINUTES:
+                    if start < TOTAL:
                         schedule.append({
-                            "Module": mod, "Phase": phase, "Start": start, "End": min(end, TOTAL_MINUTES),
+                            "Module": mod, "Phase": phase, "Start": start / K, "End": min(end, TOTAL) / K,
                             "Cycle": cycle_no, "Complete": complete,
                         })
 
+        evac_cool_stats["cooling_delay_minutes"] /= K
+        evac_cool_stats["evac_delay_minutes"] /= K
         if not schedule:
             empty = pd.DataFrame(columns=["Module", "Phase", "Start", "End", "Cycle", "Complete"])
             return empty, resource_usage, evac_cool_stats
@@ -2695,10 +2728,10 @@ with tab3:
                 if len(mod_df) == 0:
                     rows.append({"Module": f"M{mod}", "Active (min)": 0, "Idle (min)": TOTAL_MINUTES, "Adsorption (min)": 0, "Utilisation %": 0, "Adsorption Utilisation %": 0})
                     continue
-                active = int((mod_df["End"] - mod_df["Start"]).sum())
+                active = round(float((mod_df["End"] - mod_df["Start"]).sum()), 1)
                 ads_df = mod_df[mod_df["Phase"] == "Adsorption"]
-                ads_time = int((ads_df["End"] - ads_df["Start"]).sum()) if len(ads_df) > 0 else 0
-                idle = max(0, TOTAL_MINUTES - active)
+                ads_time = round(float((ads_df["End"] - ads_df["Start"]).sum()), 1) if len(ads_df) > 0 else 0
+                idle = round(max(0, TOTAL_MINUTES - active), 1)
                 rows.append({
                     "Module": f"M{mod}",
                     "Active (min)": active,
@@ -2965,9 +2998,9 @@ with tab4:
             hide_index=True,
             column_config={
                 "Phase": st.column_config.TextColumn("Phase", disabled=True),
-                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0, max_value=240, required=True),
-                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0, max_value=240, required=True),
-                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0, max_value=240, required=True),
+                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
             },
             key="adv_phase_editor"
         )
@@ -2976,7 +3009,7 @@ with tab4:
 
         PHASE_DURATIONS_BY_PAIR = {
             pair: {
-                phase: int(
+                phase: duration_minutes(
                     adv_phase_table.loc[
                         adv_phase_table["Phase"] == phase,
                         f"{pair} (min)"
@@ -3081,9 +3114,9 @@ with tab4:
             hide_index=True,
             column_config={
                 "Phase": st.column_config.TextColumn("Phase", disabled=True),
-                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0, max_value=240, required=True),
-                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0, max_value=240, required=True),
-                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0, max_value=240, required=True),
+                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
             },
             key="adv_phase_editor_844",
         )
@@ -3091,7 +3124,7 @@ with tab4:
 
         PHASE_DURATIONS_BY_PAIR_844 = {
             pair: {
-                phase: int(
+                phase: duration_minutes(
                     adv_phase_table_844.loc[
                         adv_phase_table_844["Phase"] == phase,
                         f"{pair} (min)"
@@ -3197,9 +3230,9 @@ with tab4:
             hide_index=True,
             column_config={
                 "Phase": st.column_config.TextColumn("Phase", disabled=True),
-                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0, max_value=240, required=True),
-                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0, max_value=240, required=True),
-                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0, max_value=240, required=True),
+                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
             },
             key="adv_phase_editor_655",
         )
@@ -3207,7 +3240,7 @@ with tab4:
 
         PHASE_DURATIONS_BY_PAIR_655 = {
             pair: {
-                phase: int(
+                phase: duration_minutes(
                     adv_phase_table_655.loc[
                         adv_phase_table_655["Phase"] == phase,
                         f"{pair} (min)"
@@ -3304,10 +3337,10 @@ with tab4:
             hide_index=True,
             column_config={
                 "Phase": st.column_config.TextColumn("Phase", disabled=True),
-                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0, max_value=240, required=True),
-                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0, max_value=240, required=True),
-                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0, max_value=240, required=True),
-                "Group D (min)": st.column_config.NumberColumn("Group D (min)", min_value=0, max_value=240, required=True),
+                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group D (min)": st.column_config.NumberColumn("Group D (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
             },
             key="adv_phase_editor_4x4",
         )
@@ -3315,7 +3348,7 @@ with tab4:
 
         PHASE_DURATIONS_BY_PAIR_4X4 = {
             pair: {
-                phase: int(
+                phase: duration_minutes(
                     adv_phase_table_4x4.loc[
                         adv_phase_table_4x4["Phase"] == phase,
                         f"{pair} (min)"
@@ -3413,10 +3446,10 @@ with tab4:
             hide_index=True,
             column_config={
                 "Phase": st.column_config.TextColumn("Phase", disabled=True),
-                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0, max_value=240, required=True),
-                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0, max_value=240, required=True),
-                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0, max_value=240, required=True),
-                "Group D (min)": st.column_config.NumberColumn("Group D (min)", min_value=0, max_value=240, required=True),
+                "Group A (min)": st.column_config.NumberColumn("Group A (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group B (min)": st.column_config.NumberColumn("Group B (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group C (min)": st.column_config.NumberColumn("Group C (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
+                "Group D (min)": st.column_config.NumberColumn("Group D (min)", min_value=0.0, max_value=240.0, step=0.1, format="%.1f", required=True),
             },
             key="adv_phase_editor_n3n4",
         )
@@ -3424,7 +3457,7 @@ with tab4:
 
         PHASE_DURATIONS_BY_PAIR_N3N4 = {
             pair: {
-                phase: int(
+                phase: duration_minutes(
                     adv_phase_table_n3n4.loc[
                         adv_phase_table_n3n4["Phase"] == phase,
                         f"{pair} (min)"
@@ -3501,6 +3534,15 @@ with tab4:
         day): rows are clipped at total_minutes, and "Complete" marks the full
         cycles (Adsorption through Repressurization) that finished inside the period.
         """
+        # Work in integer ticks of 1/TICKS_PER_MINUTE minute so decimal durations
+        # are exact (float minutes can leave a tiny remainder that never reaches 0);
+        # Start/End are converted back to minutes on the way out.
+        K = TICKS_PER_MINUTE
+        phase_durations_by_pair = {
+            pair: {phase: int(round(float(v) * K)) for phase, v in durations.items()}
+            for pair, durations in phase_durations_by_pair.items()
+        }
+        total_minutes = int(round(total_minutes * K))
         horizon = 2 * total_minutes + 1
         if not free_adsorption_overlap:
             pair_a, pair_b, pair_c = pairs
@@ -3667,7 +3709,7 @@ with tab4:
                 for phase, s, e in sorted(c["phases"], key=lambda r: r[1]):
                     if s < total_minutes:
                         rows.append({
-                            "Pair": pair, "Phase": phase, "Start": s, "End": min(e, total_minutes),
+                            "Pair": pair, "Phase": phase, "Start": s / K, "End": min(e, total_minutes) / K,
                             "Cycle": cycle_no, "Complete": complete,
                         })
         return pd.DataFrame(rows, columns=["Pair", "Phase", "Start", "End", "Cycle", "Complete"])
@@ -3703,10 +3745,10 @@ with tab4:
                     "Adsorption (min)": 0, "Utilisation %": 0, "Adsorption Utilisation %": 0,
                 })
                 continue
-            active = int((pair_df["End"] - pair_df["Start"]).sum())
+            active = round(float((pair_df["End"] - pair_df["Start"]).sum()), 1)
             ads_df = pair_df[pair_df["Phase"] == "Adsorption"]
-            ads_time = int((ads_df["End"] - ads_df["Start"]).sum()) if len(ads_df) > 0 else 0
-            idle = max(0, total_minutes - active)
+            ads_time = round(float((ads_df["End"] - ads_df["Start"]).sum()), 1) if len(ads_df) > 0 else 0
+            idle = round(max(0, total_minutes - active), 1)
             rows.append({
                 "Pair": pair,
                 "Active (min)": active,
