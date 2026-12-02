@@ -1921,8 +1921,8 @@ with tab3:
         # Set USE_LIVE_DURATIONS_66 = True to go back to the N1N2N3-M1n3 averages.
         USE_LIVE_DURATIONS_66 = False
         TAB3_66_FIXED_DURATIONS = {
-            "Adsorption": 50, "Evacuation": 4, "NCG Purging": 9,
-            "Heating": 33, "CO2 Purging": 55, "Cooling": 15,
+            "Adsorption": 50.3, "Evacuation": 4.2, "NCG Purging": 8.7,
+            "Heating": 33.4, "CO2 Purging": 54.6, "Cooling": 15.3,
         }
         TAB3_66_ENERGY_MODULE_MAP = TAB3_66_DURATION_MODULE_MAP
         TAB3_66_YIELD_FORMULA = {
@@ -1982,9 +1982,9 @@ with tab3:
             default_phase_durations_66 = {"A": dict(TAB3_66_FIXED_DURATIONS), "B": dict(TAB3_66_FIXED_DURATIONS)}
             st.caption(
                 "Live duration data is paused for this configuration. Both groups use fixed durations "
-                "(Adsorption 50 min). Edit the table to try others."
+                "(Adsorption 50.3 min). Edit the table to try others."
             )
-        PHASE_DURATIONS_TAB3_66_VERSION = 3 if USE_LIVE_DURATIONS_66 else 6  # bump on any sourcing change
+        PHASE_DURATIONS_TAB3_66_VERSION = 3 if USE_LIVE_DURATIONS_66 else 7  # bump on any sourcing change
         get_versioned_default_table(
             "phase_durations_tab3_66", ["Phase", "Group A (min)", "Group B (min)"], PHASE_DURATIONS_TAB3_66_VERSION,
             lambda: pd.DataFrame({
