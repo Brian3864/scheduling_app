@@ -1881,45 +1881,37 @@ with tab3:
     # === "6-6" Configuration: a fourth, separate analysis ===
     # A 12-module plant split into two 6-module pairs — Group A = N2&N3&N4's
     # M1&M3, Group B = N2&N3&N4's M2&M4 (no N1). Neither 6-module combination is
-    # itself recorded, so each group sources from its own module TYPE: Group A
-    # (M1n3-type) uses N3N4-M1n3 (Duration alone; Energy/Yield add N4-M1n3).
-    # Group B (M2n4-type) has no real N3N4-M2n4 combo, so its Duration borrows
-    # Group A's N3N4-M1n3 (same real 4-module N3+N4 timing — same precedent as
-    # the 4-4 config's Group B), while its Energy/Yield stay type-matched:
-    # N4-M2n4 DOUBLED plus N3-M2n4 (one real unit each, matching the 6-module
-    # total: N4-M2n4 x2 + N3-M2n4 x1). Shares the Operating Period and
-    # Evacuation/Cooling behavior checkboxes with the 8-8 config above, since
-    # those are plant-wide settings.
+    # itself recorded, so this uses the original (8 Oct) sourcing: Duration and
+    # Energy per Cycle come from N1N2N3-M1n3's own real average (the closest real
+    # 6-module combination in size) for both groups; Yield per Cycle is a weighted
+    # sum per group: A = N3-M1n3 x2 + N2-M1n3, B = N3-M2n4 x2 + N2-M2n4.
     with cfg_tab_66:
         st.caption(
             "A fourth full-schedule analysis: a 12-module plant split into two "
             "6-module pairs — Group A = N2, N3 & N4's M1/M3, Group B = N2, N3 & N4's "
             "M2/M4 (no N1) — run through the same Concurrent/Interleaved engine for "
             "side-by-side comparison. Neither 6-module combination is itself "
-            "recorded. Both groups' Duration comes from N3N4-M1n3's own real "
-            "average (Group B borrows Group A's, since there's no real N3N4-M2n4 "
-            "combo). Energy and Yield per Cycle instead stay type-matched: Group "
-            "A sums N3N4-M1n3 + N4-M1n3, Group B sums N4-M2n4 DOUBLED + N3-M2n4."
+            "recorded, so Duration and Energy per Cycle come from N1N2N3-M1n3's own "
+            "real average (the closest real 6-module combination in size) for both "
+            "groups. Yield per Cycle is a weighted sum per group: Group A = N3-M1n3 "
+            "x2 + N2-M1n3, Group B = N3-M2n4 x2 + N2-M2n4."
         )
         TAB3_66_TOTAL_MODULES = 12
         MODULES_66 = list(range(1, TAB3_66_TOTAL_MODULES + 1))
         GROUP_OF_66 = {m: ("A" if m % 2 == 1 else "B") for m in MODULES_66}
-        TAB3_66_DURATION_MODULE_MAP = {
-            "A": "N3N4-M1n3",
-            "B": "N3N4-M1n3",
+        # Original (8 Oct) sourcing: Duration and Energy from N1N2N3-M1n3 for both
+        # groups; Yield from a type-matched weighted sum of N3 and N2 modules.
+        TAB3_66_DURATION_MODULE_MAP = {"A": "N1N2N3-M1n3", "B": "N1N2N3-M1n3"}
+        TAB3_66_ENERGY_MODULE_MAP = TAB3_66_DURATION_MODULE_MAP
+        TAB3_66_YIELD_FORMULA = {
+            "A": [("N3-M1n3", 2), ("N2-M1n3", 1)],
+            "B": [("N3-M2n4", 2), ("N2-M2n4", 1)],
         }
-        # Energy and Yield per Cycle share the same type-matched formula per group.
-        TAB3_66_ENERGY_YIELD_FORMULA = {
-            "A": [("N3N4-M1n3", 1), ("N4-M1n3", 1)],
-            "B": [("N4-M2n4", 2), ("N3-M2n4", 1)],
-        }
-        TAB3_66_YIELD_FORMULA = TAB3_66_ENERGY_YIELD_FORMULA
-        # Neither group's real physical modules (on N2/N3/N4) match the sources
-        # they're built from (no N2 modules in either; Group B's Duration borrows
-        # Group A's M1n3-type source even though Group B is M2n4-type).
+        # Neither group's real physical modules (on N2/N3/N4) match the
+        # N1N2N3-M1n3 source they borrow Duration/Energy from (it includes N1, not N4).
         REPRESENTS_TAB3_66 = {
-            "A": "N2-M1, N2-M3, N3-M1, N3-M3, N4-M1, N4-M3 (sourced from N3N4-M1n3 + N4-M1n3)",
-            "B": "N2-M2, N2-M4, N3-M2, N3-M4, N4-M2, N4-M4 (Duration mirrors Group A's N3N4-M1n3; Energy/Yield from N4-M2n4 x2 + N3-M2n4)",
+            "A": "N2-M1, N2-M3, N3-M1, N3-M3, N4-M1, N4-M3 (not directly recorded)",
+            "B": "N2-M2, N2-M4, N3-M2, N3-M4, N4-M2, N4-M4 (not directly recorded)",
         }
         PAIR_PHYSICAL_MODULES_TAB3_66 = {
             "A": ["N2-M1", "N2-M3", "N3-M1", "N3-M3", "N4-M1", "N4-M3"],
@@ -1933,7 +1925,7 @@ with tab3:
         st.caption("Which real Module average from the CSV logs is used as each pair's Duration/Energy/Yield proxy.")
         st.dataframe(
             module_mapping_table(
-                ["A", "B"], TAB3_66_DURATION_MODULE_MAP, TAB3_66_ENERGY_YIELD_FORMULA, TAB3_66_YIELD_FORMULA,
+                ["A", "B"], TAB3_66_DURATION_MODULE_MAP, TAB3_66_ENERGY_MODULE_MAP, TAB3_66_YIELD_FORMULA,
                 represents_map=REPRESENTS_TAB3_66,
             ),
             use_container_width=True, hide_index=True,
@@ -1962,8 +1954,8 @@ with tab3:
             )
 
         default_phase_durations_66 = load_stage_duration_defaults_by_pair(["A", "B"], TAB3_66_DURATION_MODULE_MAP)
-        st.caption("Phase durations for both pairs are seeded from the live stage-duration data using the N3N4-M1n3 cycle average (Group B borrows Group A's, since there's no real N3N4-M2n4 combo).")
-        PHASE_DURATIONS_TAB3_66_VERSION = 1
+        st.caption("Phase durations for both pairs are seeded from the live stage-duration data using the N1N2N3-M1n3 cycle average.")
+        PHASE_DURATIONS_TAB3_66_VERSION = 2  # bumped: sourcing reverted to N1N2N3-M1n3
         get_versioned_default_table(
             "phase_durations_tab3_66", ["Phase", "Group A (min)", "Group B (min)"], PHASE_DURATIONS_TAB3_66_VERSION,
             lambda: pd.DataFrame({
@@ -1989,13 +1981,13 @@ with tab3:
         PHASE_DURATIONS_66 = grp_a_66
         PHASE_DURATIONS_BY_GROUP_66 = {"A": grp_a_66, "B": grp_b_66}
 
-        default_energy_yield_66 = load_plant_cycle_defaults_weighted(["A", "B"], TAB3_66_ENERGY_YIELD_FORMULA, TAB3_66_YIELD_FORMULA)
+        default_energy_yield_66 = load_plant_cycle_defaults_weighted(["A", "B"], TAB3_66_ENERGY_MODULE_MAP, TAB3_66_YIELD_FORMULA)
         st.caption(
-            f"Group A's Energy and Yield sum N3N4-M1n3 + N4-M1n3's own real averages; Group B's sum "
-            f"N4-M2n4 doubled + N3-M2n4's own real average: {default_energy_yield_66}. Edit per pair if "
-            f"a pair's real output differs."
+            f"Energy per Cycle uses N1N2N3-M1n3's own real average; Yield per Cycle uses the weighted "
+            f"sums above (A = N3-M1n3 x2 + N2-M1n3, B = N3-M2n4 x2 + N2-M2n4): {default_energy_yield_66}. "
+            f"Edit per pair if a pair's real output differs."
         )
-        ENERGY_YIELD_TAB3_66_VERSION = 1
+        ENERGY_YIELD_TAB3_66_VERSION = 2  # bumped: sourcing reverted to the original
         get_versioned_default_table(
             "energy_yield_tab3_66", ["Pair", "Energy per Cycle (kWh)", "Yield per Cycle (kg CO2)"], ENERGY_YIELD_TAB3_66_VERSION,
             lambda: pd.DataFrame({
