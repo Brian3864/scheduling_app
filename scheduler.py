@@ -4156,13 +4156,12 @@ with tab5:
             )
 
         # Levelized Cost = (OPEX from energy + water + amortized CAPEX) ÷ Total Yield in tonnes.
-        # CAPEX: each process is mapped to the CAPEX line item(s) for the physical Nelion(s)
-        # it actually runs (see the CAPEX section below for the line items and
-        # PAIR_PHYSICAL_MODULES_* / REPRESENTS_* constants throughout this file for each
-        # config's Nelion composition): 4-4, 2-2 (sourced entirely from N3-M2n4) and
-        # 2-2-2-2 (N3/N4) run only Nelion 3 & 4; 6-6 runs Nelion 2, 3 & 4; 8-8 and the four
-        # full-16-module Advanced Interleaved configs (6-6-4, 8-4-4, 6-5-5, 4-4-4-4) run the
-        # whole plant, Utility skid included. The CAPEX table/amortization input are defined
+        # CAPEX: every process carries the Utility skid + Plant line (the shared plant every
+        # configuration depends on) plus the line item(s) for the physical Nelion(s) it
+        # actually runs (see PAIR_PHYSICAL_MODULES_* / REPRESENTS_* for each config's Nelion
+        # composition): 4-4, 2-2 (sourced entirely from N3-M2n4) and 2-2-2-2 (N3/N4) run
+        # Nelion 3 & 4; 6-6 runs Nelion 2, 3 & 4; 8-8 and the four full-16-module Advanced
+        # Interleaved configs (6-6-4, 8-4-4, 6-5-5, 4-4-4-4) run all four Nelions. The CAPEX table/amortization input are defined
         # in the CAPEX section further down this tab, so their current values are read here
         # from st.session_state by key. A plain widget (like the amortization number_input)
         # stores its resulting value directly under its key, but st.data_editor's key instead
@@ -4188,17 +4187,17 @@ with tab5:
         CAPEX_ITEMS_BY_PROCESS = {
             "Concurrent (8-8)": FULL_PLANT_CAPEX_ITEMS,
             "Interleaved (8-8)": FULL_PLANT_CAPEX_ITEMS,
-            "Concurrent (4-4)": ["Nelion 3 & 4 + Monolith"],
-            "Interleaved (4-4)": ["Nelion 3 & 4 + Monolith"],
-            "Concurrent (2-2)": ["Nelion 3 & 4 + Monolith"],
-            "Interleaved (2-2)": ["Nelion 3 & 4 + Monolith"],
-            "Concurrent (6-6)": ["Nelion 2 + Monolith", "Nelion 3 & 4 + Monolith"],
-            "Interleaved (6-6)": ["Nelion 2 + Monolith", "Nelion 3 & 4 + Monolith"],
+            "Concurrent (4-4)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
+            "Interleaved (4-4)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
+            "Concurrent (2-2)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
+            "Interleaved (2-2)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
+            "Concurrent (6-6)": ["Utility skid + Plant", "Nelion 2 + Monolith", "Nelion 3 & 4 + Monolith"],
+            "Interleaved (6-6)": ["Utility skid + Plant", "Nelion 2 + Monolith", "Nelion 3 & 4 + Monolith"],
             "Advanced Interleaved (6-6-4)": FULL_PLANT_CAPEX_ITEMS,
             "Advanced Interleaved (8-4-4)": FULL_PLANT_CAPEX_ITEMS,
             "Advanced Interleaved (6-5-5)": FULL_PLANT_CAPEX_ITEMS,
             "Advanced Interleaved (4-4-4-4)": FULL_PLANT_CAPEX_ITEMS,
-            "Advanced Interleaved (2-2-2-2 N3/N4)": ["Nelion 3 & 4 + Monolith"],
+            "Advanced Interleaved (2-2-2-2 N3/N4)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
         }
         annual_capex_map = {
             p: sum(capex_lookup.get(item, 0.0) for item in CAPEX_ITEMS_BY_PROCESS.get(p, [])) / amortization_years
@@ -4597,13 +4596,13 @@ with tab5:
                  "Annual CAPEX Amortization, which feeds into Levelized Cost w/ CAPEX above.",
         )
         st.caption(
-            "CAPEX line(s) used per process — picked by which physical Nelion(s) that process's "
-            "modules actually run (see each config's \"Physical Module Pairing\" table): "
-            "Concurrent/Interleaved (4-4), (2-2) and Advanced Interleaved (2-2-2-2 N3/N4) use "
-            "Nelion 3 & 4 + Monolith only; Concurrent/Interleaved (6-6) use Nelion 2 + Monolith and "
-            "Nelion 3 & 4 + Monolith; Concurrent/Interleaved (8-8) and Advanced Interleaved "
-            "(6-6-4, 8-4-4, 6-5-5, 4-4-4-4) run the full 16-module plant, so they use all four lines "
-            "including Utility skid + Plant."
+            "CAPEX line(s) used per process: every configuration includes Utility skid + Plant, "
+            "plus the Nelion(s) its modules actually run (see each config's \"Physical Module "
+            "Pairing\" table): Concurrent/Interleaved (4-4), (2-2) and Advanced Interleaved "
+            "(2-2-2-2 N3/N4) add Nelion 3 & 4 + Monolith; Concurrent/Interleaved (6-6) add Nelion 2 "
+            "+ Monolith and Nelion 3 & 4 + Monolith; Concurrent/Interleaved (8-8) and Advanced "
+            "Interleaved (6-6-4, 8-4-4, 6-5-5, 4-4-4-4) run the full 16-module plant, so they use all "
+            "four lines."
         )
 
         st.markdown("### Other Operational Costs")
