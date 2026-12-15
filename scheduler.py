@@ -290,6 +290,39 @@ def _plant_cycles_df():
     except Exception:
         return None
 
+WATER_METERS = {"BOILER_WATER_TANK": "Boiler water", "COOLING_TOWER": "Cooling tower"}
+WATER_AVERAGE_DAYS = 7
+
+
+@st.cache_data(ttl=300)
+def _daily_water_by_meter(days=WATER_AVERAGE_DAYS):
+    """Average litres per day for each water meter (boiler water tank, cooling tower)
+    over that meter's most recent `days` days with readings, from water_meter_readings.
+    Readings on the same day are summed first. Returns {"avg": {meter: L/day},
+    "first": date, "last": date}, or None if the query fails or there are no rows."""
+    try:
+        meters = ", ".join(f"'{m}'" for m in WATER_METERS)
+        df = pd.read_sql(
+            "SELECT reading_date, meter_code, volume_liters FROM water_meter_readings "
+            f"WHERE meter_code IN ({meters})",
+            _mysql_engine(),
+        )
+        df["volume_liters"] = pd.to_numeric(df["volume_liters"], errors="coerce")
+        df["reading_date"] = pd.to_datetime(df["reading_date"]).dt.date
+        df = df.dropna(subset=["reading_date", "volume_liters"])
+        if df.empty:
+            return None
+        avg, dates = {}, []
+        for meter in WATER_METERS:
+            daily = (df[df["meter_code"] == meter].groupby("reading_date")["volume_liters"]
+                     .sum().sort_index().tail(days))
+            avg[meter] = float(daily.mean()) if len(daily) else 0.0
+            dates.extend(daily.index)
+        return {"avg": avg, "first": min(dates), "last": max(dates)}
+    except Exception:
+        return None
+
+
 def _module_average(plant_cycles_df, module, since=None):
     """(avg eTotal kWh, avg BAG CO2 kg) for one Module value's rows, or (0.0, 0.0)
     if there are none (or the log failed to load). Yield is sourced from BAG CO2
@@ -4049,7 +4082,7 @@ with tab5:
         # Bottom line first: filled in at the end of this tab, once every cost is known.
         bottom_line_box = st.container()
 
-        with st.expander("Assumptions: electricity and water tariffs, water use, capacity factor"):
+        with st.expander("Assumptions: electricity and water tariffs, capacity factor, boiler and cooling tower water"):
             opex_col1, opex_col2, opex_col3 = st.columns(3)
             with opex_col1:
                 cost_per_kwh = st.number_input(
@@ -4059,11 +4092,10 @@ with tab5:
                     key="cost_per_kwh_tab5",
                 )
             with opex_col2:
-                water_per_cycle_l = st.number_input(
-                    "Water use per cycle (litres)", min_value=0.0, value=275.0, step=1.0,
-                    help="Litres of water consumed per completed cycle — applied to every "
-                         "configuration's Total Cycles as a second OPEX line alongside energy.",
-                    key="water_per_cycle_tab5",
+                capacity_factor = st.number_input(
+                    "Capacity factor", min_value=0.0, max_value=1.0, value=0.88, step=0.01,
+                    format="%.2f", key="capacity_factor_tab5",
+                    help="Fraction of the year the plant effectively runs at the daily-schedule rate (0.88 = 88%).",
                 )
             with opex_col3:
                 cost_per_m3 = st.number_input(
@@ -4073,10 +4105,54 @@ with tab5:
                     key="cost_per_m3_tab5",
                 )
                 cost_per_litre = cost_per_m3 / 1000.0
-            capacity_factor = st.number_input(
-                "Capacity factor", min_value=0.0, max_value=1.0, value=0.88, step=0.01,
-                format="%.2f", key="capacity_factor_tab5",
-                help="Fraction of the year the plant effectively runs at the daily-schedule rate (0.88 = 88%).",
+
+            # Water per cycle = (boiler water + cooling tower litres per day) / cycles per day.
+            # Daily volumes default to the live meter average; edit them to try other values.
+            live_water = _daily_water_by_meter()
+            live_avg = live_water["avg"] if live_water else {}
+            water_col1, water_col2 = st.columns(2)
+            with water_col1:
+                boiler_water_l_day = st.number_input(
+                    "Boiler water (litres per day)", min_value=0.0, step=10.0,
+                    value=round(live_avg.get("BOILER_WATER_TANK", 0.0), 1),
+                    key="boiler_water_l_day_tab5",
+                    help="Daily boiler water tank consumption (meter BOILER_WATER_TANK).",
+                )
+            with water_col2:
+                cooling_tower_l_day = st.number_input(
+                    "Cooling tower water (litres per day)", min_value=0.0, step=10.0,
+                    value=round(live_avg.get("COOLING_TOWER", 0.0), 1),
+                    key="cooling_tower_l_day_tab5",
+                    help="Daily cooling tower consumption (meter COOLING_TOWER).",
+                )
+            water_per_day_l = boiler_water_l_day + cooling_tower_l_day
+            water_per_cycle_map = {
+                p: (water_per_day_l / comparison[p]["Total Cycles"]) if comparison[p]["Total Cycles"] > 0 else 0.0
+                for p in available_processes
+            }
+            if live_water:
+                st.caption(
+                    f"Defaults are the average litres per day over the last {WATER_AVERAGE_DAYS} days of "
+                    f"meter readings ({live_water['first']} to {live_water['last']}). Water per cycle = "
+                    f"({boiler_water_l_day:,.1f} + {cooling_tower_l_day:,.1f}) = {water_per_day_l:,.1f} "
+                    "L/day ÷ each configuration's cycles per day:"
+                )
+            else:
+                st.warning(
+                    "No live water meter readings could be loaded, so the daily water volumes start at "
+                    "0 — enter the boiler and cooling tower litres per day to include water cost."
+                )
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "Process": p,
+                        "Cycles per day": comparison[p]["Total Cycles"],
+                        "Water per day (L)": round(water_per_day_l, 1),
+                        "Water per cycle (L)": round(water_per_cycle_map[p], 1),
+                    }
+                    for p in available_processes
+                ]),
+                use_container_width=True, hide_index=True,
             )
 
         # Levelized Cost = (OPEX from energy + water + amortized CAPEX) ÷ Total Yield in tonnes.
@@ -4129,7 +4205,7 @@ with tab5:
             for p in available_processes
         }
         water_opex_map = {
-            p: comparison[p]["Total Cycles"] * water_per_cycle_l * cost_per_litre
+            p: comparison[p]["Total Cycles"] * water_per_cycle_map[p] * cost_per_litre
             for p in available_processes
         }
         # Other Operational Costs (Maintenance, Casual Labour, Security, WW Disposable,
@@ -4171,7 +4247,7 @@ with tab5:
             for p in available_processes
         }
         annual_water_opex_map = {
-            p: comparison[p]["Total Cycles"] * 365 * capacity_factor * water_per_cycle_l * cost_per_litre
+            p: comparison[p]["Total Cycles"] * 365 * capacity_factor * water_per_cycle_map[p] * cost_per_litre
             for p in available_processes
         }
         annual_yield_tonnes_map = {
@@ -4293,11 +4369,16 @@ with tab5:
             annual_energy_opex_map, annual_water_opex_map, misc_opex_rows,
             [
                 ("Electricity cost ($/kWh)", cost_per_kwh),
-                ("Water use (L/cycle)", water_per_cycle_l),
+                ("Boiler water (L/day)", boiler_water_l_day),
+                ("Cooling tower water (L/day)", cooling_tower_l_day),
+                ("Water per cycle", "(Boiler + cooling tower L/day) / cycles per day"),
                 ("Water cost ($/L)", cost_per_litre),
                 ("Capacity factor", capacity_factor),
                 ("CAPEX amortization (years)", amortization_years),
                 ("Other OPEX annualisation", "Quarterly cost / 90 days x 365"),
+            ] + [
+                (f"Water per cycle for {p} (L)", round(water_per_cycle_map[p], 1))
+                for p in available_processes
             ] + [
                 (f"CAPEX lines for {p}", ", ".join(CAPEX_ITEMS_BY_PROCESS.get(p, [])) or "none")
                 for p in available_processes
@@ -4402,7 +4483,8 @@ with tab5:
         st.caption(
             "Levelized Cost = (Energy cost + Water cost + amortized CAPEX apportioned to one day + "
             "Other OPEX apportioned to one day) ÷ Total Yield in tonnes. Water cost = Total Cycles × "
-            f"{water_per_cycle_l:g} L/cycle × water cost per litre. CAPEX is amortized over "
+            "water per cycle × water cost per litre, where water per cycle = (boiler + cooling tower "
+            f"{water_per_day_l:,.1f} L/day) ÷ that configuration's cycles per day. CAPEX is amortized over "
             f"{amortization_years:g} years (Annual CAPEX ÷ 365 for the daily share). Other OPEX "
             "(Maintenance, Casual Labour, Security, WW Disposable, Solar Lease) is a flat quarterly "
             "total ÷ 90 days, the same for every process — see the CAPEX and Other Operational Costs "
