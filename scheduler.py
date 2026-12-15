@@ -578,6 +578,92 @@ def get_versioned_default_table(state_key, expected_columns, version, build_fn):
         st.session_state[state_key] = table.astype({c: float for c in minute_cols})
     return st.session_state[state_key]
 
+def build_cost_breakdown_workbook(processes, yield_tonnes, capex_annual, energy_annual,
+                                  water_annual, misc_rows, assumptions):
+    """Excel workbook (bytes) of each process's annual CAPEX and OPEX, as $/tonne CO2,
+    % contribution and annual $, with OPEX split into Energy, Water and the quarterly
+    line items (annualised as quarterly / 90 days x 365)."""
+    from io import BytesIO
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    misc_labels = {"WW Disposable": "WW Disposal"}
+    misc_annual = [
+        (misc_labels.get(r["Item"], r["Item"]), float(r["Cost per Quarter ($)"] or 0) / 90 * 365)
+        for r in misc_rows
+    ]
+    opex_items = ["Energy", "Water"] + [name for name, _ in misc_annual]
+
+    def annual_lines(proc):
+        lines = {"CAPEX (amortized)": capex_annual[proc], "Energy": energy_annual[proc],
+                 "Water": water_annual[proc]}
+        lines.update(dict(misc_annual))
+        return lines
+
+    summary, per_tonne, share, annual = [], [], [], []
+    for proc in processes:
+        t = yield_tonnes[proc]
+        lines = annual_lines(proc)
+        capex = lines["CAPEX (amortized)"]
+        opex = sum(lines[i] for i in opex_items)
+        total = capex + opex
+        per_t = lambda v: (v / t) if t > 0 else None
+        pct = lambda v: (v / total) if total > 0 else None
+        summary.append({
+            "Process": proc, "Annual Yield (t CO2)": t,
+            "CAPEX ($/t)": per_t(capex), "OPEX ($/t)": per_t(opex),
+            "Levelized Cost ($/t)": per_t(total),
+            "CAPEX share": pct(capex), "OPEX share": pct(opex),
+        })
+        per_tonne.append({"Process": proc, "Annual Yield (t CO2)": t,
+                          **{f"{k} ($/t)": per_t(v) for k, v in lines.items()},
+                          "Total OPEX ($/t)": per_t(opex), "Total ($/t)": per_t(total)})
+        share.append({"Process": proc, **{k: pct(v) for k, v in lines.items()},
+                      "Total OPEX": pct(opex), "Total CAPEX": pct(capex)})
+        annual.append({"Process": proc, **{f"{k} ($)": v for k, v in lines.items()},
+                       "Total OPEX ($)": opex, "Total ($)": total})
+
+    sheets = [
+        ("Summary", pd.DataFrame(summary),
+         "CAPEX vs OPEX per tonne of CO2 captured (annual projection)"),
+        ("Cost per tonne", pd.DataFrame(per_tonne),
+         "Contribution of each cost line, $/tonne CO2 (annual cost / annual yield)"),
+        ("Contribution %", pd.DataFrame(share),
+         "Share of each cost line in the levelized cost"),
+        ("Annual cost", pd.DataFrame(annual), "Annual cost of each line, $ per year"),
+        ("Assumptions", pd.DataFrame(assumptions, columns=["Assumption", "Value"]),
+         "Inputs used for this export"),
+    ]
+    header_fill = PatternFill("solid", fgColor="1F6F4A")
+    buf = BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        for name, df, title in sheets:
+            df.to_excel(writer, sheet_name=name, index=False, startrow=2)
+            ws = writer.sheets[name]
+            ws["A1"] = title
+            ws["A1"].font = Font(bold=True, size=13)
+            for cell in ws[3]:
+                cell.font = Font(bold=True, color="FFFFFF")
+                cell.fill = header_fill
+                cell.alignment = Alignment(wrap_text=True, vertical="center")
+            for col_idx, col in enumerate(df.columns, start=1):
+                letter = get_column_letter(col_idx)
+                ws.column_dimensions[letter].width = max(14, min(32, len(str(col)) + 4))
+                if "share" in col or name == "Contribution %" and col != "Process":
+                    fmt = "0.0%"
+                elif "(t CO2)" in col:
+                    fmt = "#,##0.0"
+                elif "$" in col:
+                    fmt = '"$"#,##0.00'
+                else:
+                    fmt = None
+                if fmt:
+                    for row in ws.iter_rows(min_row=4, min_col=col_idx, max_col=col_idx):
+                        row[0].number_format = fmt
+            ws.freeze_panes = "B4"
+    return buf.getvalue()
+
+
 def duration_minutes(value):
     """A duration cell as minutes, to the scheduler's 0.1-minute resolution."""
     return round(float(value), 1)
@@ -4195,6 +4281,36 @@ with tab5:
             plt.close(fig_pie)
         else:
             st.info(f"No cost data to break down yet for {cost_breakdown_process}.")
+
+        st.markdown("#### Download CAPEX & OPEX Breakdown")
+        st.caption(
+            "Excel workbook for the latest result: CAPEX vs OPEX in $/tonne CO2, and each line's "
+            "contribution (Energy, Water, Maintenance, Casual Labour, Security, WW Disposal, Solar "
+            "Lease and amortized CAPEX) as $/tonne, % share and annual $, plus the assumptions used."
+        )
+        cost_workbook = build_cost_breakdown_workbook(
+            available_processes, annual_yield_tonnes_map, annual_capex_map,
+            annual_energy_opex_map, annual_water_opex_map, misc_opex_rows,
+            [
+                ("Electricity cost ($/kWh)", cost_per_kwh),
+                ("Water use (L/cycle)", water_per_cycle_l),
+                ("Water cost ($/L)", cost_per_litre),
+                ("Capacity factor", capacity_factor),
+                ("CAPEX amortization (years)", amortization_years),
+                ("Other OPEX annualisation", "Quarterly cost / 90 days x 365"),
+            ] + [
+                (f"CAPEX lines for {p}", ", ".join(CAPEX_ITEMS_BY_PROCESS.get(p, [])) or "none")
+                for p in available_processes
+            ],
+        )
+        st.download_button(
+            "Download CAPEX & OPEX breakdown (.xlsx)",
+            data=cost_workbook,
+            file_name="capex_opex_breakdown_per_tonne.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="download_cost_breakdown_tab5",
+            type="primary",
+        )
 
         st.markdown("### Annual Yield & Energy")
         st.caption(
