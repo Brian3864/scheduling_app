@@ -7,3 +7,4 @@ pymysql
 cloud-sql-python-connector[pymysql]
 google-auth
 openpyxl
+altair

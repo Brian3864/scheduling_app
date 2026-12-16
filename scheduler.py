@@ -2,6 +2,7 @@
 import streamlit as st
 import pandas as pd
 import matplotlib.pyplot as plt
+import altair as alt
 import numpy as np
 import html as html_lib
 import sqlalchemy
@@ -612,7 +613,7 @@ def get_versioned_default_table(state_key, expected_columns, version, build_fn):
     return st.session_state[state_key]
 
 def build_cost_breakdown_workbook(processes, yield_tonnes, capex_annual, energy_annual,
-                                  water_annual, misc_rows, assumptions):
+                                  water_annual, misc_rows, assumptions, extra_sheets=()):
     """Excel workbook (bytes) of each process's annual CAPEX and OPEX, as $/tonne CO2,
     % contribution and annual $, with OPEX split into Energy, Water and the quarterly
     line items (annualised as quarterly / 90 days x 365)."""
@@ -664,6 +665,7 @@ def build_cost_breakdown_workbook(processes, yield_tonnes, capex_annual, energy_
         ("Contribution %", pd.DataFrame(share),
          "Share of each cost line in the levelized cost"),
         ("Annual cost", pd.DataFrame(annual), "Annual cost of each line, $ per year"),
+        *extra_sheets,
         ("Assumptions", pd.DataFrame(assumptions, columns=["Assumption", "Value"]),
          "Inputs used for this export"),
     ]
@@ -4035,16 +4037,9 @@ with tab4:
                 _run_and_display_adv_config(*adv_args)
 
 with tab5:
-    # Cross-process comparison. Reads whatever tab3 (Concurrent/Interleaved) and
-    # tab4 (Advanced Interleaved) last published to st.session_state["process_comparison"]
-    # when their own "Generate" buttons were clicked — see the sidebar guide for why
-    # this doesn't recompute live on every input change.
-    st.subheader("Yield, Energy & Cycles Comparison")
-    st.caption(
-        "Shows the latest generated result only. Generating another configuration replaces it here; "
-        "use \"Generate all\" in a tab to compare several configurations at once."
-    )
-
+    # Cross-process cost and performance summary. Reads whatever tab3 (Concurrent/Interleaved)
+    # and tab4 (Advanced Interleaved) last published to st.session_state["process_comparison"]
+    # when their "Generate" buttons were clicked; only the latest run is shown.
     PROCESS_ORDER = [
         "Concurrent (8-8)", "Interleaved (8-8)", "Concurrent (4-4)", "Interleaved (4-4)",
         "Concurrent (2-2)", "Interleaved (2-2)", "Concurrent (6-6)", "Interleaved (6-6)",
@@ -4053,61 +4048,53 @@ with tab5:
         "Advanced Interleaved (4-4-4-4)",
         "Advanced Interleaved (2-2-2-2 N3/N4)",
     ]
-    PROCESS_COLORS = {
-        "Concurrent (8-8)": "#6C5CE7",
-        "Interleaved (8-8)": "#E07C5E",
-        "Concurrent (4-4)": "#8E7CF7",
-        "Interleaved (4-4)": "#F0A382",
-        "Concurrent (2-2)": "#5B4E9E",
-        "Interleaved (2-2)": "#B0664C",
-        "Concurrent (6-6)": "#4C3B99",
-        "Interleaved (6-6)": "#C97A4A",
-        "Advanced Interleaved (6-6-4)": "#2ECC71",
-        "Advanced Interleaved (8-4-4)": "#F39C12",
-        "Advanced Interleaved (6-5-5)": "#D35400",
-        "Advanced Interleaved (4-4-4-4)": "#1ABC9C",
-        "Advanced Interleaved (2-2-2-2 N3/N4)": "#2C7DA0",
-    }
     comparison = st.session_state.get("process_comparison", {})
-    # Only the latest run's results are shown: everything generated in the most
-    # recent click (Concurrent + Interleaved for one Full Schedule Analysis
-    # configuration, one Advanced Interleaved configuration, or a whole
-    # "Generate all" batch). Earlier results drop out once something new is generated.
     latest_run = max((r.get("Run", 0) for r in comparison.values()), default=None)
     available_processes = [p for p in PROCESS_ORDER if p in comparison and comparison[p].get("Run", 0) == latest_run]
 
-    if not available_processes:
-        st.warning("No results yet — generate a schedule in Full Schedule Analysis and/or Advanced Interleaved first.")
-    else:
-        # Bottom line first: filled in at the end of this tab, once every cost is known.
-        bottom_line_box = st.container()
+    st.subheader("Cost & Performance Summary")
+    st.caption(
+        "Levelized cost of capturing CO₂ for the most recently generated schedule, with its CAPEX "
+        "and OPEX broken down. Generating another configuration replaces these results; use "
+        "\"Generate all\" in a tab to compare several configurations at once."
+    )
 
-        with st.expander("Assumptions: electricity and water tariffs, capacity factor, boiler and cooling tower water"):
-            opex_col1, opex_col2, opex_col3 = st.columns(3)
-            with opex_col1:
+    if not available_processes:
+        st.info("No results yet — generate a schedule in Full Schedule Analysis or Advanced Interleaved first.")
+    else:
+        def _usd(value, decimals=0):
+            """Dollar amount for markdown text ($ is escaped: two bare $ signs render as LaTeX)."""
+            return f"\\${value:,.{decimals}f}"
+
+        bottom_line_box = st.container()
+        tab_cost, tab_opex, tab_outlook, tab_ops, tab_inputs = st.tabs(
+            ["Cost of capture", "Annual OPEX", "OPEX outlook", "Operations", "Assumptions"]
+        )
+
+        # ---- Assumptions: written first so every figure below uses the current inputs ----
+        with tab_inputs:
+            st.caption("Every figure on this page is calculated from these inputs. Edit any value and the page updates.")
+
+            st.markdown("##### Tariffs and utilisation")
+            in_col1, in_col2, in_col3 = st.columns(3)
+            with in_col1:
                 cost_per_kwh = st.number_input(
-                    "Electricity cost ($ per kWh)", min_value=0.0, value=0.18, step=0.01,
-                    help="Used below to convert each process's Total Energy into an OPEX line. "
-                         "Adjust to your actual electricity tariff.",
-                    key="cost_per_kwh_tab5",
+                    "Electricity ($ per kWh)", min_value=0.0, value=0.18, step=0.01, key="cost_per_kwh_tab5",
                 )
-            with opex_col2:
+            with in_col2:
+                cost_per_m3 = st.number_input(
+                    "Water ($ per m³)", min_value=0.0, value=4.62, step=0.01, key="cost_per_m3_tab5",
+                )
+            with in_col3:
                 capacity_factor = st.number_input(
                     "Capacity factor", min_value=0.0, max_value=1.0, value=0.88, step=0.01,
                     format="%.2f", key="capacity_factor_tab5",
-                    help="Fraction of the year the plant effectively runs at the daily-schedule rate (0.88 = 88%).",
+                    help="Share of the year the plant runs at the daily-schedule rate (0.88 = 88%).",
                 )
-            with opex_col3:
-                cost_per_m3 = st.number_input(
-                    "Water cost ($ per m³)", min_value=0.0, value=4.62, step=0.01,
-                    help="Cost per cubic metre of water (1 m³ = 1000 L). Adjust to your actual "
-                         "water tariff.",
-                    key="cost_per_m3_tab5",
-                )
-                cost_per_litre = cost_per_m3 / 1000.0
+            cost_per_litre = cost_per_m3 / 1000.0
 
+            st.markdown("##### Water consumption")
             # Water per cycle = (boiler water + cooling tower litres per day) / cycles per day.
-            # Daily volumes default to the live meter average; edit them to try other values.
             live_water = _daily_water_by_meter()
             live_avg = live_water["avg"] if live_water else {}
             water_col1, water_col2 = st.columns(2)
@@ -4116,14 +4103,12 @@ with tab5:
                     "Boiler water (litres per day)", min_value=0.0, step=10.0,
                     value=round(live_avg.get("BOILER_WATER_TANK", 0.0), 1),
                     key="boiler_water_l_day_tab5",
-                    help="Daily boiler water tank consumption (meter BOILER_WATER_TANK).",
                 )
             with water_col2:
                 cooling_tower_l_day = st.number_input(
                     "Cooling tower water (litres per day)", min_value=0.0, step=10.0,
                     value=round(live_avg.get("COOLING_TOWER", 0.0), 1),
                     key="cooling_tower_l_day_tab5",
-                    help="Daily cooling tower consumption (meter COOLING_TOWER).",
                 )
             water_per_day_l = boiler_water_l_day + cooling_tower_l_day
             water_per_cycle_map = {
@@ -4132,537 +4117,498 @@ with tab5:
             }
             if live_water:
                 st.caption(
-                    f"Defaults are the average litres per day over the last {WATER_AVERAGE_DAYS} days of "
-                    f"meter readings ({live_water['first']} to {live_water['last']}). Water per cycle = "
-                    f"({boiler_water_l_day:,.1f} + {cooling_tower_l_day:,.1f}) = {water_per_day_l:,.1f} "
-                    "L/day ÷ each configuration's cycles per day:"
+                    f"Defaults are the metered average over the last {WATER_AVERAGE_DAYS} days "
+                    f"({live_water['first']} to {live_water['last']}). Water per cycle = "
+                    f"{water_per_day_l:,.1f} L/day ÷ cycles per day."
                 )
             else:
                 st.warning(
-                    "No live water meter readings could be loaded, so the daily water volumes start at "
-                    "0 — enter the boiler and cooling tower litres per day to include water cost."
+                    "Water meter readings could not be loaded, so daily water starts at 0. "
+                    "Enter the boiler and cooling tower litres per day to include water cost."
                 )
-            st.dataframe(
+
+            st.markdown("##### Capital cost (CAPEX)")
+            capex_df = st.data_editor(
                 pd.DataFrame([
-                    {
-                        "Process": p,
-                        "Cycles per day": comparison[p]["Total Cycles"],
-                        "Water per day (L)": round(water_per_day_l, 1),
-                        "Water per cycle (L)": round(water_per_cycle_map[p], 1),
-                    }
-                    for p in available_processes
+                    {"Item": "Utility skid + Plant", "CAPEX ($)": 374000.00},
+                    {"Item": "Nelion 1 + Monolith", "CAPEX ($)": 249451.05},
+                    {"Item": "Nelion 2 + Monolith", "CAPEX ($)": 186800.00},
+                    {"Item": "Nelion 3 & 4 + Monolith", "CAPEX ($)": 390900.00},
                 ]),
-                use_container_width=True, hide_index=True,
+                use_container_width=True, hide_index=True, num_rows="fixed", key="capex_table_tab5",
+                column_config={"CAPEX ($)": st.column_config.NumberColumn("CAPEX ($)", format="dollar")},
+            )
+            amortization_years = st.number_input(
+                "Amortization period (years)", min_value=1, value=10, step=1, key="capex_amortization_years",
+            )
+            st.caption(
+                f"Total CAPEX {_usd(float(capex_df['CAPEX ($)'].fillna(0).sum()))}, amortized straight-line "
+                "(no financing cost). Every configuration carries the Utility skid + Plant plus the "
+                "Nelion units it runs: 4-4, 2-2 and 2-2-2-2 use Nelion 3 & 4; 6-6 uses Nelion 2, 3 & 4; "
+                "8-8 and the 16-module Advanced Interleaved configurations use all units."
             )
 
-        # Levelized Cost = (OPEX from energy + water + amortized CAPEX) ÷ Total Yield in tonnes.
-        # CAPEX: every process carries the Utility skid + Plant line (the shared plant every
-        # configuration depends on) plus the line item(s) for the physical Nelion(s) it
-        # actually runs (see PAIR_PHYSICAL_MODULES_* / REPRESENTS_* for each config's Nelion
-        # composition): 4-4, 2-2 (sourced entirely from N3-M2n4) and 2-2-2-2 (N3/N4) run
-        # Nelion 3 & 4; 6-6 runs Nelion 2, 3 & 4; 8-8 and the four full-16-module Advanced
-        # Interleaved configs (6-6-4, 8-4-4, 6-5-5, 4-4-4-4) run all four Nelions. The CAPEX table/amortization input are defined
-        # in the CAPEX section further down this tab, so their current values are read here
-        # from st.session_state by key. A plain widget (like the amortization number_input)
-        # stores its resulting value directly under its key, but st.data_editor's key instead
-        # stores an edit-delta dict ({"edited_rows", "added_rows", "deleted_rows"}), not the
-        # resulting DataFrame — so that delta is replayed onto the same default rows the CAPEX
-        # table itself starts from, to reconstruct the current values before the first render.
-        default_capex_rows = [
-            {"Item": "Utility skid + Plant", "CAPEX ($)": 374000.00},
-            {"Item": "Nelion 1 + Monolith", "CAPEX ($)": 249451.05},
-            {"Item": "Nelion 2 + Monolith", "CAPEX ($)": 186800.00},
-            {"Item": "Nelion 3 & 4 + Monolith", "CAPEX ($)": 390900.00},
-        ]
-        capex_edit_state = st.session_state.get("capex_table_tab5")
-        capex_rows = [dict(row) for row in default_capex_rows]
-        if isinstance(capex_edit_state, dict):
-            for row_idx, changes in capex_edit_state.get("edited_rows", {}).items():
-                capex_rows[int(row_idx)].update(changes)
-        capex_lookup = {row["Item"]: row["CAPEX ($)"] for row in capex_rows}
-        amortization_years = st.session_state.get("capex_amortization_years", 10)
+            st.markdown("##### Other operating costs (per quarter)")
+            misc_opex_df = st.data_editor(
+                pd.DataFrame([
+                    {"Item": "Maintenance", "Cost per Quarter ($)": 7095.00},
+                    {"Item": "Casual Labour", "Cost per Quarter ($)": 308.00},
+                    {"Item": "Security", "Cost per Quarter ($)": 2900.00},
+                    {"Item": "WW Disposal", "Cost per Quarter ($)": 2006.00},
+                    {"Item": "Solar Lease", "Cost per Quarter ($)": 2854.00},
+                ]),
+                use_container_width=True, hide_index=True, num_rows="fixed", key="misc_opex_table_tab5",
+                column_config={
+                    "Cost per Quarter ($)": st.column_config.NumberColumn("Cost per Quarter ($)", format="dollar"),
+                },
+            )
+            misc_quarter_total = float(misc_opex_df["Cost per Quarter ($)"].fillna(0).sum())
+            st.caption(
+                f"{_usd(misc_quarter_total)} per quarter → {_usd(misc_quarter_total / 90 * 365)} per year "
+                "(÷ 90 days × 365), the same for every configuration."
+            )
+
+            st.markdown("##### OPEX outlook")
+            out_col1, out_col2, out_col3 = st.columns(3)
+            with out_col1:
+                outlook_years = st.number_input(
+                    "Outlook period (years)", min_value=1, max_value=30, value=10, step=1,
+                    key="opex_outlook_years_tab5",
+                )
+            with out_col2:
+                tariff_escalation = st.number_input(
+                    "Electricity & water price rise (% per year)", min_value=0.0, max_value=30.0,
+                    value=3.0, step=0.5, key="tariff_escalation_tab5",
+                )
+            with out_col3:
+                other_escalation = st.number_input(
+                    "Other OPEX rise (% per year)", min_value=0.0, max_value=30.0,
+                    value=3.0, step=0.5, key="other_escalation_tab5",
+                )
+            st.caption("Used only in the OPEX outlook. The levelized cost uses year-1 prices.")
+
+        # ---- Annual costs (year-1 prices) ----
         FULL_PLANT_CAPEX_ITEMS = [
             "Utility skid + Plant", "Nelion 1 + Monolith", "Nelion 2 + Monolith", "Nelion 3 & 4 + Monolith",
         ]
+        N3N4_CAPEX_ITEMS = ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"]
         CAPEX_ITEMS_BY_PROCESS = {
             "Concurrent (8-8)": FULL_PLANT_CAPEX_ITEMS,
             "Interleaved (8-8)": FULL_PLANT_CAPEX_ITEMS,
-            "Concurrent (4-4)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
-            "Interleaved (4-4)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
-            "Concurrent (2-2)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
-            "Interleaved (2-2)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
+            "Concurrent (4-4)": N3N4_CAPEX_ITEMS,
+            "Interleaved (4-4)": N3N4_CAPEX_ITEMS,
+            "Concurrent (2-2)": N3N4_CAPEX_ITEMS,
+            "Interleaved (2-2)": N3N4_CAPEX_ITEMS,
             "Concurrent (6-6)": ["Utility skid + Plant", "Nelion 2 + Monolith", "Nelion 3 & 4 + Monolith"],
             "Interleaved (6-6)": ["Utility skid + Plant", "Nelion 2 + Monolith", "Nelion 3 & 4 + Monolith"],
             "Advanced Interleaved (6-6-4)": FULL_PLANT_CAPEX_ITEMS,
             "Advanced Interleaved (8-4-4)": FULL_PLANT_CAPEX_ITEMS,
             "Advanced Interleaved (6-5-5)": FULL_PLANT_CAPEX_ITEMS,
             "Advanced Interleaved (4-4-4-4)": FULL_PLANT_CAPEX_ITEMS,
-            "Advanced Interleaved (2-2-2-2 N3/N4)": ["Utility skid + Plant", "Nelion 3 & 4 + Monolith"],
+            "Advanced Interleaved (2-2-2-2 N3/N4)": N3N4_CAPEX_ITEMS,
         }
-        annual_capex_map = {
-            p: sum(capex_lookup.get(item, 0.0) for item in CAPEX_ITEMS_BY_PROCESS.get(p, [])) / amortization_years
+        capex_lookup = {str(r["Item"]): float(r["CAPEX ($)"] or 0) for r in capex_df.to_dict("records")}
+        total_capex_map = {
+            p: sum(capex_lookup.get(item, 0.0) for item in CAPEX_ITEMS_BY_PROCESS.get(p, []))
             for p in available_processes
         }
-        water_opex_map = {
-            p: comparison[p]["Total Cycles"] * water_per_cycle_map[p] * cost_per_litre
-            for p in available_processes
-        }
-        # Other Operational Costs (Maintenance, Casual Labour, Security, WW Disposable,
-        # Solar Lease): a flat quarterly total that cuts across every configuration, the
-        # same way CAPEX does — it doesn't scale with cycles, yield, or energy use. The
-        # table is defined in the section further down this tab; its current values are
-        # reconstructed here the same way as the CAPEX table above.
-        default_misc_opex_rows = [
-            {"Item": "Maintenance", "Cost per Quarter ($)": 7095.00},
-            {"Item": "Casual Labour", "Cost per Quarter ($)": 308.00},
-            {"Item": "Security", "Cost per Quarter ($)": 2900.00},
-            {"Item": "WW Disposable", "Cost per Quarter ($)": 2006.00},
-            {"Item": "Solar Lease", "Cost per Quarter ($)": 2854.00},
+        annual_capex_map = {p: total_capex_map[p] / amortization_years for p in available_processes}
+        misc_opex_rows = misc_opex_df.to_dict("records")
+        misc_lines = [
+            (str(r["Item"]), float(r["Cost per Quarter ($)"] or 0) / 90 * 365) for r in misc_opex_rows
         ]
-        misc_opex_edit_state = st.session_state.get("misc_opex_table_tab5")
-        misc_opex_rows = [dict(row) for row in default_misc_opex_rows]
-        if isinstance(misc_opex_edit_state, dict):
-            for row_idx, changes in misc_opex_edit_state.get("edited_rows", {}).items():
-                misc_opex_rows[int(row_idx)].update(changes)
-        misc_opex_quarterly_total = sum(row["Cost per Quarter ($)"] for row in misc_opex_rows)
-        misc_opex_daily = misc_opex_quarterly_total / 90
-        misc_opex_annual = misc_opex_daily * 365
-        levelized_cost_map = {
-            p: (
-                (
-                    comparison[p]["Total Energy (kWh)"] * cost_per_kwh
-                    + water_opex_map[p]
-                    + annual_capex_map[p] / 365
-                    + misc_opex_daily
-                )
-                / (comparison[p]["Total Yield (kg CO2)"] / 1000)
-            ) if comparison[p]["Total Yield (kg CO2)"] > 0 else None
-            for p in available_processes
-        }
-
-        st.markdown("### Levelized Cost of Capture (annual projection)")
         annual_energy_opex_map = {
-            p: comparison[p]["Total Energy (kWh)"] * 365 * capacity_factor * cost_per_kwh
-            for p in available_processes
+            p: comparison[p]["Total Energy (kWh)"] * 365 * capacity_factor * cost_per_kwh for p in available_processes
         }
         annual_water_opex_map = {
             p: comparison[p]["Total Cycles"] * 365 * capacity_factor * water_per_cycle_map[p] * cost_per_litre
             for p in available_processes
         }
         annual_yield_tonnes_map = {
-            p: comparison[p]["Total Yield (kg CO2)"] * 365 * capacity_factor / 1000
+            p: comparison[p]["Total Yield (kg CO2)"] * 365 * capacity_factor / 1000 for p in available_processes
+        }
+        OPEX_LINES = ["Energy", "Water"] + [name for name, _ in misc_lines]
+        COST_LINES = ["CAPEX"] + OPEX_LINES
+        annual_lines = {
+            p: {"CAPEX": annual_capex_map[p], "Energy": annual_energy_opex_map[p],
+                "Water": annual_water_opex_map[p], **dict(misc_lines)}
             for p in available_processes
         }
+        annual_opex_map = {p: sum(annual_lines[p][line] for line in OPEX_LINES) for p in available_processes}
         levelized_cost_annual_map = {
-            p: (
-                (
-                    annual_energy_opex_map[p] + annual_water_opex_map[p] + annual_capex_map[p]
-                    + misc_opex_annual
-                )
-                / annual_yield_tonnes_map[p]
-            ) if annual_yield_tonnes_map[p] > 0 else None
+            p: ((annual_opex_map[p] + annual_capex_map[p]) / annual_yield_tonnes_map[p])
+            if annual_yield_tonnes_map[p] > 0 else None
             for p in available_processes
         }
-        annual_cost_df = pd.DataFrame([
-            {
-                "Process": p,
-                "Annual Energy Cost ($)": round(annual_energy_opex_map[p], 2),
-                "Annual Water Cost ($)": round(annual_water_opex_map[p], 2),
-                "Annual CAPEX Amortization ($)": round(annual_capex_map[p], 2),
-                "Annual Other OPEX ($)": round(misc_opex_annual, 2),
-                "Levelized Cost ($/tonne CO2)": (
-                    round(levelized_cost_annual_map[p], 2) if levelized_cost_annual_map[p] is not None else "—"
-                ),
-            }
-            for p in available_processes
-        ])
-        st.dataframe(annual_cost_df, use_container_width=True, hide_index=True)
-        st.caption(
-            "Levelized Cost = (Annual Energy Cost + Annual Water Cost + Annual CAPEX Amortization + "
-            "Annual Other OPEX) ÷ Annual Yield in tonnes, with CAPEX amortized over "
-            f"{amortization_years:g} years and Other OPEX (Maintenance, Casual Labour, Security, WW "
-            "Disposable, Solar Lease) annualized as a flat quarterly total ÷ 90 days × 365 — see the "
-            "CAPEX and Other Operational Costs sections below for the line items. This differs "
-            "slightly from the daily table's figure since CAPEX and Other OPEX amortization don't "
-            "scale with the capacity factor the way Energy, Water and Yield do."
+        costed = sorted(
+            [p for p in available_processes if levelized_cost_annual_map[p] is not None],
+            key=lambda p: levelized_cost_annual_map[p],
         )
-        fig_ann_lc, ax_ann_lc = plt.subplots(figsize=(8, 5))
-        ann_lc_values = [levelized_cost_annual_map[p] or 0.0 for p in available_processes]
-        bars_ann_lc = ax_ann_lc.bar(
-            available_processes, ann_lc_values,
-            color=[PROCESS_COLORS[p] for p in available_processes], edgecolor="black", alpha=0.9,
+        featured = costed[0] if costed else available_processes[0]
+        # Fixed categorical order (validated palette): a cost line keeps its colour on every chart.
+        CATEGORICAL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+        cost_line_scale = alt.Scale(
+            domain=COST_LINES, range=[CATEGORICAL[i % len(CATEGORICAL)] for i in range(len(COST_LINES))],
         )
-        for bar in bars_ann_lc:
-            ax_ann_lc.annotate(
-                f"{bar.get_height():,.1f}",
-                xy=(bar.get_x() + bar.get_width() / 2, bar.get_height()),
-                ha="center", va="bottom", fontsize=10,
-            )
-        ax_ann_lc.set_title("Levelized Cost ($/tonne CO2) by Process — Annual Projection")
-        ax_ann_lc.set_ylabel("Levelized Cost ($/tonne CO2)")
-        plt.setp(ax_ann_lc.get_xticklabels(), rotation=45, ha="right")
-        plt.tight_layout()
-        st.pyplot(fig_ann_lc)
-        plt.close(fig_ann_lc)
+        opex_line_scale = alt.Scale(
+            domain=OPEX_LINES, range=[CATEGORICAL[(i + 1) % len(CATEGORICAL)] for i in range(len(OPEX_LINES))],
+        )
+        per_tonne = lambda p, v: (v / annual_yield_tonnes_map[p]) if annual_yield_tonnes_map[p] > 0 else None
 
-        st.markdown("#### Cost Driver Breakdown")
-        st.caption(
-            "Share of Energy, Water, CAPEX and Other OPEX in the Annual Levelized Cost for a "
-            "selected process, expressed in $/tonne CO2 (each component's annual cost ÷ that "
-            "process's Annual Yield in tonnes)."
+        # ---- OPEX outlook (escalated) ----
+        tariff_rate, other_rate = tariff_escalation / 100.0, other_escalation / 100.0
+        outlook_rows = []
+        for p in available_processes:
+            for year in range(1, int(outlook_years) + 1):
+                for order, line in enumerate(OPEX_LINES, start=1):
+                    rate = tariff_rate if line in ("Energy", "Water") else other_rate
+                    outlook_rows.append({
+                        "Configuration": p, "Year": year, "Cost line": line, "order": order,
+                        "Annual": annual_lines[p][line] * (1 + rate) ** (year - 1),
+                    })
+        outlook_df = pd.DataFrame(outlook_rows)
+        outlook_totals = (
+            outlook_df.groupby(["Configuration", "Year"], as_index=False)["Annual"].sum()
+            .sort_values(["Configuration", "Year"])
         )
-        default_breakdown_idx = (
-            available_processes.index("Concurrent (4-4)") if "Concurrent (4-4)" in available_processes else 0
-        )
-        cost_breakdown_process = st.selectbox(
-            "Process for cost breakdown", available_processes, index=default_breakdown_idx,
-            key="cost_breakdown_process_tab5",
-        )
-        breakdown_yield_tonnes = annual_yield_tonnes_map[cost_breakdown_process]
-        breakdown_labels = ["Energy", "Water", "CAPEX", "Other OPEX"]
-        breakdown_values = [
-            (annual_energy_opex_map[cost_breakdown_process] / breakdown_yield_tonnes) if breakdown_yield_tonnes > 0 else 0.0,
-            (annual_water_opex_map[cost_breakdown_process] / breakdown_yield_tonnes) if breakdown_yield_tonnes > 0 else 0.0,
-            (annual_capex_map[cost_breakdown_process] / breakdown_yield_tonnes) if breakdown_yield_tonnes > 0 else 0.0,
-            (misc_opex_annual / breakdown_yield_tonnes) if breakdown_yield_tonnes > 0 else 0.0,
+        outlook_totals["Cumulative"] = outlook_totals.groupby("Configuration")["Annual"].cumsum()
+        outlook_totals["PerTonne"] = [
+            per_tonne(p, v) for p, v in zip(outlook_totals["Configuration"], outlook_totals["Annual"])
         ]
-        # Fixed categorical order/hues (blue, orange, aqua, yellow) — kept stable across
-        # processes so a given cost driver always maps to the same color.
-        breakdown_colors = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
-        breakdown_text_colors = ["#ffffff", "#ffffff", "#ffffff", "#0b0b0b"]
-        if sum(breakdown_values) > 0:
-            fig_pie, ax_pie = plt.subplots(figsize=(6, 6))
-            wedges, _, autotexts = ax_pie.pie(
-                breakdown_values,
-                colors=breakdown_colors,
-                autopct="%1.1f%%",
-                startangle=90,
-                pctdistance=0.75,
-                wedgeprops={"edgecolor": "white", "linewidth": 1.5},
+
+        # ---- Cost of capture ----
+        with tab_cost:
+            st.markdown("#### What each tonne of CO₂ costs")
+            st.caption(
+                f"Annual cost of each line ÷ annual CO₂ captured, at year-1 prices and a "
+                f"{capacity_factor:.0%} capacity factor. Hover a segment for its value."
             )
-            for autotext, text_color in zip(autotexts, breakdown_text_colors):
-                autotext.set_color(text_color)
-                autotext.set_fontsize(11)
-                autotext.set_fontweight("bold")
-            ax_pie.legend(
-                wedges,
-                [f"{label} (${value:,.2f}/tonne)" for label, value in zip(breakdown_labels, breakdown_values)],
-                title="Cost driver", loc="center left", bbox_to_anchor=(1, 0.5),
-            )
-            ax_pie.set_title(f"Annual Levelized Cost Drivers ($/tonne CO2) — {cost_breakdown_process}")
-            ax_pie.axis("equal")
-            plt.tight_layout()
-            st.pyplot(fig_pie)
-            plt.close(fig_pie)
-        else:
-            st.info(f"No cost data to break down yet for {cost_breakdown_process}.")
-
-        st.markdown("#### Download CAPEX & OPEX Breakdown")
-        st.caption(
-            "Excel workbook for the latest result: CAPEX vs OPEX in $/tonne CO2, and each line's "
-            "contribution (Energy, Water, Maintenance, Casual Labour, Security, WW Disposal, Solar "
-            "Lease and amortized CAPEX) as $/tonne, % share and annual $, plus the assumptions used."
-        )
-        cost_workbook = build_cost_breakdown_workbook(
-            available_processes, annual_yield_tonnes_map, annual_capex_map,
-            annual_energy_opex_map, annual_water_opex_map, misc_opex_rows,
-            [
-                ("Electricity cost ($/kWh)", cost_per_kwh),
-                ("Boiler water (L/day)", boiler_water_l_day),
-                ("Cooling tower water (L/day)", cooling_tower_l_day),
-                ("Water per cycle", "(Boiler + cooling tower L/day) / cycles per day"),
-                ("Water cost ($/L)", cost_per_litre),
-                ("Capacity factor", capacity_factor),
-                ("CAPEX amortization (years)", amortization_years),
-                ("Other OPEX annualisation", "Quarterly cost / 90 days x 365"),
-            ] + [
-                (f"Water per cycle for {p} (L)", round(water_per_cycle_map[p], 1))
-                for p in available_processes
-            ] + [
-                (f"CAPEX lines for {p}", ", ".join(CAPEX_ITEMS_BY_PROCESS.get(p, [])) or "none")
-                for p in available_processes
-            ],
-        )
-        st.download_button(
-            "Download CAPEX & OPEX breakdown (.xlsx)",
-            data=cost_workbook,
-            file_name="capex_opex_breakdown_per_tonne.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key="download_cost_breakdown_tab5",
-            type="primary",
-        )
-
-        st.markdown("### Annual Yield & Energy")
-        st.caption(
-            "Scales each process's daily totals (from the schedule above) up to a full year: "
-            "Daily total × 365 days × capacity factor. The capacity factor accounts for planned "
-            "and unplanned downtime, since the plant won't run at the daily-schedule rate every "
-            "day of the year."
-        )
-
-        st.markdown("#### Annual Yield")
-        annual_yield_df = pd.DataFrame([
-            {
-                "Process": p,
-                "Annual Yield (tonnes CO2)": round(
-                    comparison[p]["Total Yield (kg CO2)"] * 365 * capacity_factor / 1000, 1
-                ),
-            }
-            for p in available_processes
-        ])
-        st.dataframe(annual_yield_df, use_container_width=True, hide_index=True)
-        fig_ann_yield, ax_ann_yield = plt.subplots(figsize=(8, 5))
-        bars_ann_yield = ax_ann_yield.bar(
-            available_processes, annual_yield_df["Annual Yield (tonnes CO2)"],
-            color=[PROCESS_COLORS[p] for p in available_processes], edgecolor="black", alpha=0.9,
-        )
-        for bar in bars_ann_yield:
-            ax_ann_yield.annotate(
-                f"{bar.get_height():,.1f}",
-                xy=(bar.get_x() + bar.get_width() / 2, bar.get_height()),
-                ha="center", va="bottom", fontsize=10,
-            )
-        ax_ann_yield.set_title("Annual Yield (tonnes CO2) by Process")
-        ax_ann_yield.set_ylabel("Annual Yield (tonnes CO2)")
-        plt.setp(ax_ann_yield.get_xticklabels(), rotation=45, ha="right")
-        plt.tight_layout()
-        st.pyplot(fig_ann_yield)
-        plt.close(fig_ann_yield)
-
-        st.markdown("#### Annual Energy")
-        annual_energy_df = pd.DataFrame([
-            {
-                "Process": p,
-                "Annual Energy (MWh)": round(
-                    comparison[p]["Total Energy (kWh)"] * 365 * capacity_factor / 1000, 1
-                ),
-            }
-            for p in available_processes
-        ])
-        st.dataframe(annual_energy_df, use_container_width=True, hide_index=True)
-        fig_ann_energy, ax_ann_energy = plt.subplots(figsize=(8, 5))
-        bars_ann_energy = ax_ann_energy.bar(
-            available_processes, annual_energy_df["Annual Energy (MWh)"],
-            color=[PROCESS_COLORS[p] for p in available_processes], edgecolor="black", alpha=0.9,
-        )
-        for bar in bars_ann_energy:
-            ax_ann_energy.annotate(
-                f"{bar.get_height():,.1f}",
-                xy=(bar.get_x() + bar.get_width() / 2, bar.get_height()),
-                ha="center", va="bottom", fontsize=10,
-            )
-        ax_ann_energy.set_title("Annual Energy (MWh) by Process")
-        ax_ann_energy.set_ylabel("Annual Energy (MWh)")
-        plt.setp(ax_ann_energy.get_xticklabels(), rotation=45, ha="right")
-        plt.tight_layout()
-        st.pyplot(fig_ann_energy)
-        plt.close(fig_ann_energy)
-
-        st.markdown("### Daily Schedule Comparison")
-        st.caption("Totals for one operating day, straight from each schedule.")
-        comparison_df = pd.DataFrame([
-            {
-                "Process": p,
-                "Total Cycles": comparison[p]["Total Cycles"],
-                "Total Yield (kg CO2)": round(comparison[p]["Total Yield (kg CO2)"], 1),
-                "Total Energy (kWh)": round(comparison[p]["Total Energy (kWh)"], 1),
-                "kWh per kg CO2": (
-                    round(comparison[p]["Total Energy (kWh)"] / comparison[p]["Total Yield (kg CO2)"], 3)
-                    if comparison[p]["Total Yield (kg CO2)"] > 0 else "—"
-                ),
-                "Water Cost ($)": round(water_opex_map[p], 2),
-                "Other OPEX ($)": round(misc_opex_daily, 2),
-                "Levelized Cost ($/tonne CO2)": (
-                    round(levelized_cost_map[p], 2) if levelized_cost_map[p] is not None else "—"
-                ),
-            }
-            for p in available_processes
-        ])
-        st.dataframe(comparison_df, use_container_width=True, hide_index=True)
-        st.caption(
-            "Levelized Cost = (Energy cost + Water cost + amortized CAPEX apportioned to one day + "
-            "Other OPEX apportioned to one day) ÷ Total Yield in tonnes. Water cost = Total Cycles × "
-            "water per cycle × water cost per litre, where water per cycle = (boiler + cooling tower "
-            f"{water_per_day_l:,.1f} L/day) ÷ that configuration's cycles per day. CAPEX is amortized over "
-            f"{amortization_years:g} years (Annual CAPEX ÷ 365 for the daily share). Other OPEX "
-            "(Maintenance, Casual Labour, Security, WW Disposable, Solar Lease) is a flat quarterly "
-            "total ÷ 90 days, the same for every process — see the CAPEX and Other Operational Costs "
-            "sections below to edit the line items, the amortization period, and which processes draw "
-            "on which CAPEX lines."
-        )
-
-        st.markdown("#### Compare a parameter across processes")
-        selected_metric = st.selectbox(
-            "Parameter",
-            ["Total Cycles", "Total Yield (kg CO2)", "Total Energy (kWh)", "Levelized Cost ($/tonne CO2)"],
-            key="comparison_metric",
-        )
-        if selected_metric == "Levelized Cost ($/tonne CO2)":
-            values = [levelized_cost_map[p] or 0.0 for p in available_processes]
-        else:
-            values = [comparison[p][selected_metric] for p in available_processes]
-        fig_bar, ax_bar = plt.subplots(figsize=(8, 5))
-        bars = ax_bar.bar(
-            available_processes, values,
-            color=[PROCESS_COLORS[p] for p in available_processes],
-            edgecolor="black", alpha=0.9,
-        )
-        for bar in bars:
-            ax_bar.annotate(
-                f"{bar.get_height():,.1f}",
-                xy=(bar.get_x() + bar.get_width() / 2, bar.get_height()),
-                ha="center", va="bottom", fontsize=10,
-            )
-        ax_bar.set_title(f"{selected_metric} by Process")
-        ax_bar.set_ylabel(selected_metric)
-        ax_bar.set_ylim(0, max(values) * 1.2 if max(values) > 0 else 1)
-        plt.setp(ax_bar.get_xticklabels(), rotation=45, ha="right")
-        plt.tight_layout()
-        st.pyplot(fig_bar)
-        plt.close(fig_bar)
-
-        st.markdown("### Idle Time Summary")
-        st.caption(
-            "Average Idle (min) and Utilisation % across the day for each process — per module for "
-            "Full Schedule Analysis, per pair for Advanced Interleaved (that's the finest-grained unit "
-            "each scheduler tracks). Idle = Operating Period − Active (any phase); Cooling and "
-            "Repressurization count as busy, not idle."
-        )
-        idle_available = [p for p in available_processes if "Avg Idle (min)" in comparison[p]]
-        idle_stale = [p for p in available_processes if "Avg Idle (min)" not in comparison[p]]
-        if idle_stale:
-            st.info(
-                "Re-click Generate for: " + ", ".join(idle_stale) +
-                " to include them here (idle time wasn't recorded the last time they ran)."
-            )
-        if idle_available:
-            idle_df = pd.DataFrame([
-                {
-                    "Process": p,
-                    "Avg Idle (min)": comparison[p]["Avg Idle (min)"],
-                    "Avg Utilisation %": comparison[p]["Avg Utilisation %"],
-                }
-                for p in idle_available
-            ])
-            st.dataframe(idle_df, use_container_width=True, hide_index=True)
-
-            fig_idle, ax_idle = plt.subplots(figsize=(8, 5))
-            bars_idle = ax_idle.bar(
-                idle_available, [comparison[p]["Avg Idle (min)"] for p in idle_available],
-                color=[PROCESS_COLORS[p] for p in idle_available], edgecolor="black", alpha=0.9,
-            )
-            for bar in bars_idle:
-                ax_idle.annotate(
-                    f"{bar.get_height():,.1f}",
-                    xy=(bar.get_x() + bar.get_width() / 2, bar.get_height()),
-                    ha="center", va="bottom", fontsize=10,
+            if not costed:
+                st.info("The levelized cost can't be calculated: the latest result's yield is 0.")
+            else:
+                stack_df = pd.DataFrame([
+                    {"Configuration": p, "Cost line": line, "order": i,
+                     "PerTonne": per_tonne(p, annual_lines[p][line]), "Annual": annual_lines[p][line]}
+                    for p in costed for i, line in enumerate(COST_LINES)
+                ])
+                totals_df = pd.DataFrame([
+                    {"Configuration": p, "Total": levelized_cost_annual_map[p]} for p in costed
+                ])
+                y_enc = alt.Y("Configuration:N", sort=costed, title=None)
+                bars = alt.Chart(stack_df).mark_bar(size=30).encode(
+                    y=y_enc,
+                    x=alt.X("sum(PerTonne):Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f")),
+                    color=alt.Color("Cost line:N", scale=cost_line_scale, sort=COST_LINES,
+                                    legend=alt.Legend(orient="bottom", title=None, columns=4)),
+                    order=alt.Order("order:Q"),
+                    tooltip=[
+                        alt.Tooltip("Configuration:N"), alt.Tooltip("Cost line:N"),
+                        alt.Tooltip("PerTonne:Q", title="$ per tonne", format="$,.2f"),
+                        alt.Tooltip("Annual:Q", title="$ per year", format="$,.0f"),
+                    ],
                 )
-            ax_idle.set_title("Average Idle Time (min) by Process")
-            ax_idle.set_ylabel("Avg Idle (min)")
-            plt.setp(ax_idle.get_xticklabels(), rotation=45, ha="right")
-            plt.tight_layout()
-            st.pyplot(fig_idle)
-            plt.close(fig_idle)
+                labels = alt.Chart(totals_df).mark_text(align="left", dx=6, fontWeight="bold").encode(
+                    y=y_enc, x="Total:Q", text=alt.Text("Total:Q", format="$,.0f"),
+                )
+                st.altair_chart(
+                    (bars + labels).properties(height=alt.Step(56)),
+                    use_container_width=True,
+                )
 
-        st.markdown("### CAPEX")
-        st.caption(
-            "Capital expenditure by asset, already folded into the Levelized Cost figures above — "
-            "edit the values below or the amortization period and both the daily and annual tables "
-            "update."
-        )
-        default_capex_df = pd.DataFrame([
-            {"Item": "Utility skid + Plant", "CAPEX ($)": 374000.00},
-            {"Item": "Nelion 1 + Monolith", "CAPEX ($)": 249451.05},
-            {"Item": "Nelion 2 + Monolith", "CAPEX ($)": 186800.00},
-            {"Item": "Nelion 3 & 4 + Monolith", "CAPEX ($)": 390900.00},
-        ])
-        capex_df = st.data_editor(
-            default_capex_df,
-            use_container_width=True,
-            hide_index=True,
-            num_rows="fixed",
-            key="capex_table_tab5",
-            column_config={
-                "CAPEX ($)": st.column_config.NumberColumn("CAPEX ($)", format="$%.2f"),
-            },
-        )
-        st.caption(f"Total CAPEX: ${capex_df['CAPEX ($)'].sum():,.2f}")
-        st.session_state["capex_table"] = capex_df
+                per_tonne_table = pd.DataFrame([
+                    {
+                        "Configuration": p,
+                        **{line: per_tonne(p, annual_lines[p][line]) for line in COST_LINES},
+                        "Total OPEX": per_tonne(p, annual_opex_map[p]),
+                        "Levelized cost": levelized_cost_annual_map[p],
+                    }
+                    for p in costed
+                ])
+                st.markdown("##### $ per tonne by cost line")
+                st.dataframe(
+                    per_tonne_table, use_container_width=True, hide_index=True,
+                    column_config={
+                        col: st.column_config.NumberColumn(format="dollar")
+                        for col in per_tonne_table.columns if col != "Configuration"
+                    },
+                )
 
-        st.number_input(
-            "CAPEX amortization period (years)", min_value=1, value=10, step=1,
-            key="capex_amortization_years",
-            help="Each process's CAPEX line item(s) are divided by this many years to get an "
-                 "Annual CAPEX Amortization, which feeds into Levelized Cost w/ CAPEX above.",
-        )
-        st.caption(
-            "CAPEX line(s) used per process: every configuration includes Utility skid + Plant, "
-            "plus the Nelion(s) its modules actually run (see each config's \"Physical Module "
-            "Pairing\" table): Concurrent/Interleaved (4-4), (2-2) and Advanced Interleaved "
-            "(2-2-2-2 N3/N4) add Nelion 3 & 4 + Monolith; Concurrent/Interleaved (6-6) add Nelion 2 "
-            "+ Monolith and Nelion 3 & 4 + Monolith; Concurrent/Interleaved (8-8) and Advanced "
-            "Interleaved (6-6-4, 8-4-4, 6-5-5, 4-4-4-4) run the full 16-module plant, so they use all "
-            "four lines."
-        )
-
-        st.markdown("### Other Operational Costs")
-        st.caption(
-            "Non-energy, non-water operational costs billed quarterly, already folded into the "
-            "Levelized Cost figures above as a flat daily/annual share applied equally to every "
-            "configuration — edit the values below and both the daily and annual tables update."
-        )
-        default_misc_opex_df = pd.DataFrame(default_misc_opex_rows)
-        misc_opex_df = st.data_editor(
-            default_misc_opex_df,
-            use_container_width=True,
-            hide_index=True,
-            num_rows="fixed",
-            key="misc_opex_table_tab5",
-            column_config={
-                "Cost per Quarter ($)": st.column_config.NumberColumn("Cost per Quarter ($)", format="$%.2f"),
-            },
-        )
-        st.caption(
-            f"Total per quarter: ${misc_opex_df['Cost per Quarter ($)'].sum():,.2f} → "
-            f"${misc_opex_daily:,.2f}/day (÷ 90) → ${misc_opex_annual:,.2f}/year (× 365), "
-            "the same for every configuration."
-        )
-
-        # === Bottom line (rendered at the top of the tab via bottom_line_box) ===
-        with bottom_line_box:
-            ranked = sorted(
-                [p for p in available_processes if levelized_cost_annual_map[p] is not None],
-                key=lambda p: levelized_cost_annual_map[p],
+            cost_workbook = build_cost_breakdown_workbook(
+                available_processes, annual_yield_tonnes_map, annual_capex_map,
+                annual_energy_opex_map, annual_water_opex_map, misc_opex_rows,
+                [
+                    ("Electricity cost ($/kWh)", cost_per_kwh),
+                    ("Water cost ($/m3)", cost_per_m3),
+                    ("Boiler water (L/day)", boiler_water_l_day),
+                    ("Cooling tower water (L/day)", cooling_tower_l_day),
+                    ("Water per cycle", "(Boiler + cooling tower L/day) / cycles per day"),
+                    ("Capacity factor", capacity_factor),
+                    ("CAPEX amortization (years)", amortization_years),
+                    ("Other OPEX annualisation", "Quarterly cost / 90 days x 365"),
+                    ("Outlook: electricity & water price rise (%/yr)", tariff_escalation),
+                    ("Outlook: other OPEX rise (%/yr)", other_escalation),
+                ] + [
+                    (f"Water per cycle for {p} (L)", round(water_per_cycle_map[p], 1))
+                    for p in available_processes
+                ] + [
+                    (f"CAPEX lines for {p}", ", ".join(CAPEX_ITEMS_BY_PROCESS.get(p, [])) or "none")
+                    for p in available_processes
+                ],
+                extra_sheets=[(
+                    "OPEX outlook",
+                    outlook_df.pivot_table(index=["Configuration", "Year"], columns="Cost line",
+                                           values="Annual", aggfunc="sum")
+                    .reindex(columns=OPEX_LINES).add_suffix(" ($)").reset_index()
+                    .assign(**{"Total OPEX ($)": lambda d: d[[f"{l} ($)" for l in OPEX_LINES]].sum(axis=1)})
+                    .merge(outlook_totals[["Configuration", "Year", "Cumulative", "PerTonne"]]
+                           .rename(columns={"Cumulative": "Cumulative OPEX ($)", "PerTonne": "OPEX ($/t)"}),
+                           on=["Configuration", "Year"]),
+                    f"Annual OPEX by line over {int(outlook_years)} years "
+                    f"(electricity & water +{tariff_escalation:g}%/yr, other OPEX +{other_escalation:g}%/yr)",
+                )],
             )
-            # available_processes is already limited to the latest run (see the top of this tab).
-            if not ranked:
-                st.markdown("### Bottom Line")
+            st.download_button(
+                "Download full cost breakdown (.xlsx)",
+                data=cost_workbook,
+                file_name="capex_opex_breakdown_per_tonne.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key="download_cost_breakdown_tab5",
+                type="primary",
+                help="Summary, $/tonne and % contribution of every cost line, annual costs, the OPEX "
+                     "outlook and the assumptions used.",
+            )
+
+        # ---- Annual OPEX ----
+        with tab_opex:
+            st.markdown("#### Annual operating cost")
+            opex_choice = st.selectbox(
+                "Configuration", available_processes, index=available_processes.index(featured),
+                key="opex_config_tab5",
+            )
+            opex_total = annual_opex_map[opex_choice]
+            biggest = max(OPEX_LINES, key=lambda line: annual_lines[opex_choice][line])
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Total OPEX per year", f"${opex_total:,.0f}")
+            opex_pt = per_tonne(opex_choice, opex_total)
+            m2.metric("OPEX per tonne CO₂", f"${opex_pt:,.0f}" if opex_pt is not None else "—")
+            m3.metric(
+                "Largest cost",
+                f"{biggest} · {annual_lines[opex_choice][biggest] / opex_total:.0%}" if opex_total > 0 else biggest,
+            )
+            opex_line_df = pd.DataFrame([
+                {"Cost line": line, "Annual": annual_lines[opex_choice][line],
+                 "Share": (annual_lines[opex_choice][line] / opex_total) if opex_total > 0 else 0.0,
+                 "PerTonne": per_tonne(opex_choice, annual_lines[opex_choice][line])}
+                for line in OPEX_LINES
+            ])
+            line_order = opex_line_df.sort_values("Annual", ascending=False)["Cost line"].tolist()
+            line_bars = alt.Chart(opex_line_df).mark_bar(cornerRadiusEnd=4, size=22).encode(
+                y=alt.Y("Cost line:N", sort=line_order, title=None),
+                x=alt.X("Annual:Q", title="$ per year", axis=alt.Axis(format="$,.0f")),
+                color=alt.Color("Cost line:N", scale=opex_line_scale, legend=None),
+                tooltip=[
+                    alt.Tooltip("Cost line:N"),
+                    alt.Tooltip("Annual:Q", title="$ per year", format="$,.0f"),
+                    alt.Tooltip("Share:Q", title="Share of OPEX", format=".1%"),
+                    alt.Tooltip("PerTonne:Q", title="$ per tonne", format="$,.2f"),
+                ],
+            )
+            line_labels = line_bars.mark_text(align="left", dx=6).encode(
+                text=alt.Text("Share:Q", format=".0%"), color=alt.value("#666666"),
+            )
+            st.altair_chart((line_bars + line_labels).properties(height=300), use_container_width=True)
+
+            st.markdown("##### All configurations")
+            opex_view = st.radio(
+                "Show as", ["$ per year", "$ per tonne CO₂", "% of OPEX"], horizontal=True,
+                key="opex_view_tab5", label_visibility="collapsed",
+            )
+            opex_table = {"Cost line": OPEX_LINES + ["Total OPEX"]}
+            for p in available_processes:
+                values = [annual_lines[p][line] for line in OPEX_LINES] + [annual_opex_map[p]]
+                if opex_view == "$ per tonne CO₂":
+                    values = [per_tonne(p, v) for v in values]
+                elif opex_view == "% of OPEX":
+                    values = [(100 * v / annual_opex_map[p]) if annual_opex_map[p] > 0 else None for v in values]
+                opex_table[p] = values
+            opex_table_df = pd.DataFrame(opex_table)
+            st.dataframe(
+                opex_table_df, use_container_width=True, hide_index=True,
+                column_config={
+                    p: st.column_config.NumberColumn(format="%.1f%%" if opex_view == "% of OPEX" else "dollar")
+                    for p in available_processes
+                },
+            )
+            st.caption(
+                "Energy and water scale with each configuration's cycles; the quarterly lines "
+                "(maintenance, labour, security, WW disposal, solar lease) are the same for every configuration."
+            )
+
+        # ---- OPEX outlook ----
+        with tab_outlook:
+            st.markdown("#### Operating cost over time")
+            st.caption(
+                f"{int(outlook_years)}-year projection with electricity and water prices rising "
+                f"{tariff_escalation:g}% a year and other operating costs {other_escalation:g}% a year, "
+                "at constant output. Change these in Assumptions."
+            )
+            outlook_choice = st.selectbox(
+                "Configuration", available_processes, index=available_processes.index(featured),
+                key="outlook_config_tab5",
+            )
+            sel_totals = outlook_totals[outlook_totals["Configuration"] == outlook_choice]
+            year1 = float(sel_totals["Annual"].iloc[0])
+            year_n = float(sel_totals["Annual"].iloc[-1])
+            cumulative = float(sel_totals["Cumulative"].iloc[-1])
+            capex_total = total_capex_map[outlook_choice]
+            crossover = sel_totals.loc[sel_totals["Cumulative"] >= capex_total, "Year"]
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Year 1 OPEX", f"${year1:,.0f}")
+            k2.metric(
+                f"Year {int(outlook_years)} OPEX", f"${year_n:,.0f}",
+                f"{(year_n / year1 - 1):+.0%} vs year 1" if year1 > 0 else None, delta_color="off",
+            )
+            k3.metric(f"Total OPEX over {int(outlook_years)} years", f"${cumulative:,.0f}")
+            k4.metric(
+                "OPEX overtakes CAPEX",
+                f"Year {int(crossover.iloc[0])}" if len(crossover) else f"After year {int(outlook_years)}",
+                help="The year cumulative OPEX passes this configuration's total CAPEX.",
+            )
+
+            sel_lines = outlook_df[outlook_df["Configuration"] == outlook_choice]
+            st.markdown("##### Annual OPEX by cost line")
+            yearly = alt.Chart(sel_lines).mark_bar().encode(
+                x=alt.X("Year:O", title="Year", axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("sum(Annual):Q", title="$ per year", axis=alt.Axis(format="$,.0f")),
+                color=alt.Color("Cost line:N", scale=opex_line_scale, sort=OPEX_LINES,
+                                legend=alt.Legend(orient="bottom", title=None, columns=4)),
+                order=alt.Order("order:Q"),
+                tooltip=[
+                    alt.Tooltip("Year:O"), alt.Tooltip("Cost line:N"),
+                    alt.Tooltip("Annual:Q", title="$ per year", format="$,.0f"),
+                ],
+            ).properties(height=320)
+            st.altair_chart(yearly, use_container_width=True)
+
+            st.markdown(f"##### Cumulative OPEX against the capital investment ({_usd(capex_total)})")
+            cum_df = sel_totals.assign(Series="Cumulative OPEX")
+            cum_line = alt.Chart(cum_df).mark_line(
+                point=alt.OverlayMarkDef(size=60, color=CATEGORICAL[1]), strokeWidth=2, color=CATEGORICAL[1],
+            ).encode(
+                x=alt.X("Year:O", title="Year", axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("Cumulative:Q", title="$", axis=alt.Axis(format="$,.0f")),
+                tooltip=[alt.Tooltip("Year:O"),
+                         alt.Tooltip("Cumulative:Q", title="Cumulative OPEX", format="$,.0f")],
+            )
+            capex_rule = alt.Chart(pd.DataFrame({"CAPEX": [capex_total]})).mark_rule(
+                strokeDash=[6, 4], strokeWidth=2, color=CATEGORICAL[0],
+            ).encode(y="CAPEX:Q", tooltip=[alt.Tooltip("CAPEX:Q", title="Total CAPEX", format="$,.0f")])
+            capex_label = alt.Chart(pd.DataFrame({"CAPEX": [capex_total], "Year": [1]})).mark_text(
+                align="left", dy=-8, color=CATEGORICAL[0], fontWeight="bold",
+            ).encode(x="Year:O", y="CAPEX:Q", text=alt.value("Total CAPEX"))
+            st.altair_chart(
+                (cum_line + capex_rule + capex_label).properties(height=300),
+                use_container_width=True,
+            )
+
+            if costed and len(available_processes) > 1:
+                st.markdown("##### OPEX per tonne by configuration")
+                cmp_df = outlook_totals[outlook_totals["Configuration"].isin(costed)]
+                cfg_scale = alt.Scale(domain=costed, range=[CATEGORICAL[i % len(CATEGORICAL)] for i in range(len(costed))])
+                cmp_chart = alt.Chart(cmp_df).mark_line(point=alt.OverlayMarkDef(size=50), strokeWidth=2).encode(
+                    x=alt.X("Year:O", title="Year", axis=alt.Axis(labelAngle=0)),
+                    y=alt.Y("PerTonne:Q", title="OPEX $ per tonne CO₂", axis=alt.Axis(format="$,.0f")),
+                    color=alt.Color("Configuration:N", scale=cfg_scale,
+                                    legend=alt.Legend(orient="bottom", title=None)),
+                    tooltip=[alt.Tooltip("Configuration:N"), alt.Tooltip("Year:O"),
+                             alt.Tooltip("PerTonne:Q", title="OPEX $ per tonne", format="$,.0f")],
+                ).properties(height=300)
+                st.altair_chart(cmp_chart, use_container_width=True)
+
+            with st.expander("Year-by-year table"):
+                year_table = (
+                    sel_lines.pivot_table(index="Year", columns="Cost line", values="Annual", aggfunc="sum")
+                    .reindex(columns=OPEX_LINES).reset_index()
+                )
+                year_table["Total OPEX"] = year_table[OPEX_LINES].sum(axis=1)
+                year_table["Cumulative OPEX"] = year_table["Total OPEX"].cumsum()
+                st.dataframe(
+                    year_table, use_container_width=True, hide_index=True,
+                    column_config={
+                        col: st.column_config.NumberColumn(format="dollar")
+                        for col in year_table.columns if col != "Year"
+                    },
+                )
+
+        # ---- Operations ----
+        with tab_ops:
+            st.markdown("#### Plant performance")
+            st.caption(f"Daily figures come from the generated schedule; annual = daily × 365 × {capacity_factor:.0%}.")
+            ops_df = pd.DataFrame([
+                {
+                    "Configuration": p,
+                    "Cycles per day": comparison[p]["Total Cycles"],
+                    "CO₂ per day (kg)": round(comparison[p]["Total Yield (kg CO2)"], 1),
+                    "CO₂ per year (t)": round(annual_yield_tonnes_map[p], 1),
+                    "Energy per day (kWh)": round(comparison[p]["Total Energy (kWh)"], 1),
+                    "Energy per year (MWh)": round(comparison[p]["Total Energy (kWh)"] * 365 * capacity_factor / 1000, 1),
+                    "kWh per kg CO₂": (
+                        round(comparison[p]["Total Energy (kWh)"] / comparison[p]["Total Yield (kg CO2)"], 2)
+                        if comparison[p]["Total Yield (kg CO2)"] > 0 else None
+                    ),
+                    "Water per cycle (L)": round(water_per_cycle_map[p], 1),
+                    "Avg idle (min)": comparison[p].get("Avg Idle (min)"),
+                    "Utilisation %": comparison[p].get("Avg Utilisation %"),
+                }
+                for p in available_processes
+            ])
+            st.dataframe(ops_df, use_container_width=True, hide_index=True)
+            st.markdown("##### Annual CO₂ captured")
+            yield_chart = alt.Chart(ops_df).mark_bar(cornerRadiusEnd=4, size=30, color=CATEGORICAL[0]).encode(
+                y=alt.Y("Configuration:N", sort="-x", title=None),
+                x=alt.X("CO₂ per year (t):Q", title="Tonnes CO₂ per year"),
+                tooltip=[alt.Tooltip("Configuration:N"),
+                         alt.Tooltip("CO₂ per year (t):Q", format=",.1f"),
+                         alt.Tooltip("Cycles per day:Q")],
+            )
+            yield_labels = yield_chart.mark_text(align="left", dx=6, color="#666666").encode(
+                text=alt.Text("CO₂ per year (t):Q", format=",.1f"),
+            )
+            st.altair_chart(
+                (yield_chart + yield_labels).properties(height=alt.Step(48)),
+                use_container_width=True,
+            )
+
+        # ---- Bottom line (top of the page) ----
+        with bottom_line_box:
+            if not costed:
                 st.info(
-                    "Levelized cost of capture can't be calculated for the latest result ("
+                    "The levelized cost of capture can't be calculated for the latest result ("
                     + ", ".join(available_processes) + "): its yield is 0. Check the Yield per Cycle "
                     "values in that configuration's tables."
                 )
             else:
-                best = ranked[0]
+                best = costed[0]
                 best_lc = levelized_cost_annual_map[best]
-                # "$" is written as &#36; throughout: Streamlit's markdown treats text
-                # between two "$" signs as a LaTeX formula.
+                # "$" is written as &#36;: Streamlit's markdown treats text between two "$" as LaTeX.
                 best_name = html_lib.escape(best)
-                if len(ranked) > 1:
-                    runner_up = ranked[1]
+                if len(costed) > 1:
+                    runner_up = costed[1]
                     gap = levelized_cost_annual_map[runner_up] - best_lc
                     gap_pct = 100 * gap / levelized_cost_annual_map[runner_up]
                     verdict = (
-                        f"<b>{best_name}</b> is the cheaper option, "
+                        f"<b>{best_name}</b> is the lowest-cost option, "
                         f"<b>&#36;{gap:,.0f}/t ({gap_pct:.0f}%) below</b> {html_lib.escape(runner_up)}."
                     )
                 else:
                     verdict = f"<b>{best_name}</b>: latest generated result."
-                idle = comparison[best].get("Avg Idle (min)")
+                opex_share = annual_opex_map[best] / (annual_opex_map[best] + annual_capex_map[best])
                 tiles = [
-                    ("Annual yield", f"{annual_yield_tonnes_map[best]:,.1f}", "t CO2 / year"),
+                    ("CO₂ captured", f"{annual_yield_tonnes_map[best]:,.1f}", "tonnes per year"),
+                    ("CAPEX", f"&#36;{per_tonne(best, annual_capex_map[best]):,.0f}", "per tonne"),
+                    ("OPEX", f"&#36;{per_tonne(best, annual_opex_map[best]):,.0f}",
+                     f"per tonne &middot; {opex_share:.0%} of cost"),
                     ("Cycles per day", f"{comparison[best]['Total Cycles']}", "complete cycles"),
-                    ("Avg idle per day", f"{idle:,.0f}" if idle is not None else "—", "minutes per unit"),
                 ]
                 tiles_html = "".join(
                     f'<div class="bl-tile"><div class="bl-label">{label}</div>'
@@ -4691,12 +4637,12 @@ with tab5:
 .bl-unit {{ font-size: 0.85rem; color: #c8f2df; }}
 </style>
 <div class="bl-card">
-  <div class="bl-eyebrow">Latest result &middot; Levelized cost of capture</div>
+  <div class="bl-eyebrow">Levelized cost of capture</div>
   <div class="bl-hero">
     <div>
       <div class="bl-hero-label">{best_name}</div>
       <span class="bl-hero-value">&#36;{best_lc:,.0f}</span>
-      <span class="bl-hero-unit">per tonne CO2</span>
+      <span class="bl-hero-unit">per tonne CO₂</span>
     </div>
   </div>
   <div class="bl-verdict">{verdict}</div>
@@ -4705,29 +4651,26 @@ with tab5:
 """,
                     unsafe_allow_html=True,
                 )
-                ranking_df = pd.DataFrame([
-                    {
-                        "Rank": rank,
-                        "Process": p,
-                        "Levelized Cost ($/tonne CO2)": round(levelized_cost_annual_map[p], 0),
-                        "Annual Yield (t CO2)": round(annual_yield_tonnes_map[p], 1),
-                        "Cycles per Day": comparison[p]["Total Cycles"],
-                        "Avg Idle (min)": comparison[p].get("Avg Idle (min)", "—"),
-                    }
-                    for rank, p in enumerate(ranked, start=1)
-                ])
-                st.dataframe(
-                    ranking_df.style.apply(
-                        lambda row: ["background-color: #d8f3e6; color: #0b3d2e; font-weight: 700"
-                                     if row["Process"] == best else "" for _ in row],
-                        axis=1,
-                    ),
-                    use_container_width=True, hide_index=True,
-                    column_config={
-                        "Levelized Cost ($/tonne CO2)": st.column_config.NumberColumn(format="dollar"),
-                    },
-                )
-                st.caption(
-                    f"Latest generated result, ranked by levelized cost of capture (annual projection at a "
-                    f"{capacity_factor:.0%} capacity factor). Assumptions and the full cost breakdown are below."
-                )
+                if len(costed) > 1:
+                    ranking_df = pd.DataFrame([
+                        {
+                            "Rank": rank,
+                            "Configuration": p,
+                            "Levelized cost ($/t)": levelized_cost_annual_map[p],
+                            "CAPEX ($/t)": per_tonne(p, annual_capex_map[p]),
+                            "OPEX ($/t)": per_tonne(p, annual_opex_map[p]),
+                            "CO₂ per year (t)": round(annual_yield_tonnes_map[p], 1),
+                        }
+                        for rank, p in enumerate(costed, start=1)
+                    ])
+                    st.dataframe(
+                        ranking_df.style.apply(
+                            lambda row: ["background-color: #d8f3e6; color: #0b3d2e; font-weight: 700"
+                                         if row["Configuration"] == best else "" for _ in row],
+                            axis=1,
+                        ).format({
+                            "Levelized cost ($/t)": "${:,.0f}", "CAPEX ($/t)": "${:,.0f}",
+                            "OPEX ($/t)": "${:,.0f}", "CO₂ per year (t)": "{:,.1f}",
+                        }),
+                        use_container_width=True, hide_index=True,
+                    )
