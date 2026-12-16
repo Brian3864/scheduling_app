@@ -758,11 +758,25 @@ def duration_minutes(value):
     """A duration cell as minutes, to the scheduler's 0.1-minute resolution."""
     return round(float(value), 1)
 
+PAGES = {
+    "Dashboard": "📊  Dashboard",
+    "Full Schedule Analysis": "🗓️  Full Schedule Analysis",
+    "Advanced Interleaved Analysis": "⚙️  Advanced Interleaved Analysis",
+}
+st.sidebar.markdown(
+    '<div class="nav-brand"><div class="nav-brand-eyebrow">Octavia Carbon</div>'
+    '<div class="nav-brand-title">Nelion Cycle Schedule</div></div>',
+    unsafe_allow_html=True,
+)
+current_page = st.sidebar.radio(
+    "Navigate", list(PAGES), format_func=PAGES.get, key="nav_page", label_visibility="collapsed",
+)
+st.sidebar.divider()
 st.sidebar.markdown("### ℹ️ Guide")
 st.sidebar.markdown("""
 **Dashboard**
 - Cost of capture, CAPEX and OPEX breakdown, plant performance
-- Shows the latest result generated in an analysis tab
+- Shows the latest result generated on an analysis page
 
 **Full Schedule Analysis**
 - Two groups (A and B) in four plant configurations: 8-8, 4-4, 2-2, 6-6
@@ -916,25 +930,44 @@ def idle_breakdown_table(schedule_df, unit_col, units_by_label, total_minutes):
     return table
 
 
-st.markdown("<h1 style='text-align: center;'>Nelion Cycle Schedule</h1>", unsafe_allow_html=True)
-# Spread the app's main tabs evenly across the full width instead of bunching
-# them on the left. Tabs nested inside a tab (the configuration tabs) keep
-# Streamlit's normal left-aligned layout.
+# App-wide look: tinted background, deep-green sidebar with a pill-style page menu.
 st.markdown(
     """
     <style>
-    [data-testid="stTabs"] [role="tablist"] {
-        width: 100% !important;
-        display: flex !important;
+    [data-testid="stAppViewContainer"] {
+        background:
+            radial-gradient(circle at 100% 0%, rgba(31,156,115,0.10) 0, rgba(31,156,115,0) 420px),
+            linear-gradient(180deg, #e7f0ec 0%, #f2f6f4 360px, #f2f6f4 100%);
     }
-    [data-testid="stTabs"] [role="tablist"] [role="tab"] {
-        flex: 1 1 0 !important;
-        justify-content: center !important;
+    [data-testid="stHeader"] { background: transparent; }
+    [data-testid="stSidebar"] {
+        background: linear-gradient(185deg, #072b21 0%, #0b3d2e 55%, #0f4f3b 100%);
+        border-right: none;
     }
-    [data-testid="stTabs"] [role="tabpanel"] [role="tablist"] [role="tab"] {
-        flex: 0 0 auto !important;
-        justify-content: flex-start !important;
+    [data-testid="stSidebar"] * { color: #dcefe6; }
+    [data-testid="stSidebar"] h3, [data-testid="stSidebar"] strong { color: #ffffff; }
+    [data-testid="stSidebar"] hr { border-color: rgba(255,255,255,0.14); }
+    [data-testid="stSidebar"] [data-testid="stExpander"] details {
+        background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14); border-radius: 12px;
     }
+    [data-testid="stSidebar"] [data-testid="stExpander"] details * { color: #dcefe6; }
+    .nav-brand { padding: 4px 4px 14px 4px; }
+    .nav-brand-eyebrow { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.16em;
+                         text-transform: uppercase; color: #9be7c4 !important; }
+    .nav-brand-title { font-size: 1.35rem; font-weight: 800; color: #ffffff !important; margin-top: 2px; }
+    [data-testid="stSidebar"] [role="radiogroup"] { gap: 4px; }
+    [data-testid="stSidebar"] [role="radiogroup"] label {
+        width: 100%; padding: 10px 14px; border-radius: 12px; margin: 0;
+        border: 1px solid transparent; transition: background 0.15s ease;
+    }
+    [data-testid="stSidebar"] [role="radiogroup"] label:hover { background: rgba(255,255,255,0.07); }
+    [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
+        background: rgba(155,231,196,0.16); border-color: rgba(155,231,196,0.35);
+    }
+    [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p { color: #ffffff; font-weight: 700; }
+    [data-testid="stSidebar"] [role="radiogroup"] label > div:first-child { display: none; }
+    [data-testid="stSidebar"] [role="radiogroup"] label p { font-size: 0.98rem; }
+    .page-header { font-size: 1.9rem; font-weight: 800; color: #0b3d2e; margin: 0 0 6px 0; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -942,7 +975,23 @@ st.markdown(
 # Increments on every rerun; each result published to process_comparison is
 # stamped with it, so the Dashboard can tell which results were generated last.
 st.session_state["app_run_id"] = st.session_state.get("app_run_id", 0) + 1
-tab5, tab3, tab4 = st.tabs(["Dashboard", "Full Schedule Analysis", "Advanced Interleaved Analysis"])
+# One container per page. Every page's code still runs on each rerun (so a schedule
+# generated on an analysis page reaches the Dashboard straight away); the pages that
+# aren't selected in the sidebar are simply hidden.
+PAGE_KEYS = {"Dashboard": "page_dashboard", "Full Schedule Analysis": "page_full",
+             "Advanced Interleaved Analysis": "page_advanced"}
+st.markdown(
+    "<style>" + "".join(
+        f".st-key-{key} {{ display: none !important; }}"
+        for name, key in PAGE_KEYS.items() if name != current_page
+    ) + "</style>",
+    unsafe_allow_html=True,
+)
+tab5 = st.container(key=PAGE_KEYS["Dashboard"])
+tab3 = st.container(key=PAGE_KEYS["Full Schedule Analysis"])
+tab4 = st.container(key=PAGE_KEYS["Advanced Interleaved Analysis"])
+for _name, _box in (("Full Schedule Analysis", tab3), ("Advanced Interleaved Analysis", tab4)):
+    _box.markdown(f'<div class="page-header">{_name}</div>', unsafe_allow_html=True)
 
 if False:  # Module pair analysis removed (fan pairing fixed)
           # Everything inside this `if False:` block is DISABLED and never runs — it's
@@ -4569,7 +4618,7 @@ with tab5:
                 else:
                     st.caption(
                         "Hover a segment for its value." if len(costed) > 1 else
-                        "Use \"Generate all\" in an analysis tab to compare several configurations."
+                        "Use \"Generate all\" on an analysis page to compare several configurations."
                     )
                     stack_df = pd.DataFrame([
                         {"Configuration": p, "Cost line": line, "order": i,
