@@ -708,7 +708,7 @@ def duration_minutes(value):
 st.sidebar.markdown("### ℹ️ Guide")
 st.sidebar.markdown("""
 **Dashboard**
-- Cost of capture, CAPEX and OPEX, OPEX outlook and plant performance
+- Cost of capture, CAPEX and OPEX breakdown, plant performance
 - Shows the latest result generated in an analysis tab
 
 **Full Schedule Analysis**
@@ -4087,7 +4087,7 @@ with tab5:
   <h3>Capture Cost Dashboard</h3>
   <p>No results yet.</p>
   <p>Open <b>Full Schedule Analysis</b> or <b>Advanced Interleaved Analysis</b>, click <b>Generate</b>
-     for a configuration, then come back here for its cost of capture, OPEX breakdown and outlook.</p>
+     for a configuration, then come back here for its cost of capture and CAPEX/OPEX breakdown.</p>
 </div>
 """,
             unsafe_allow_html=True,
@@ -4103,9 +4103,8 @@ with tab5:
         kpi_box = st.container()
         row1_left, row1_right = st.columns(2, gap="medium")
         row2_left, row2_right = st.columns(2, gap="medium")
-        row3_left, row3_right = st.columns(2, gap="medium")
-        row4_box = st.container()
-        assumptions_box = st.expander("Assumptions: tariffs, water, CAPEX, operating costs and outlook")
+        row3_box = st.container()
+        assumptions_box = st.expander("Assumptions: tariffs, water, CAPEX and operating costs")
 
         # ---- Assumptions: read before anything is calculated ----
         with assumptions_box:
@@ -4204,26 +4203,7 @@ with tab5:
                 "(÷ 90 days × 365), the same for every configuration."
             )
 
-            st.markdown("##### OPEX outlook")
-            out_col1, out_col2, out_col3 = st.columns(3)
-            with out_col1:
-                outlook_years = st.number_input(
-                    "Outlook period (years)", min_value=1, max_value=30, value=10, step=1,
-                    key="opex_outlook_years_tab5",
-                )
-            with out_col2:
-                tariff_escalation = st.number_input(
-                    "Electricity & water price rise (% per year)", min_value=0.0, max_value=30.0,
-                    value=3.0, step=0.5, key="tariff_escalation_tab5",
-                )
-            with out_col3:
-                other_escalation = st.number_input(
-                    "Other OPEX rise (% per year)", min_value=0.0, max_value=30.0,
-                    value=3.0, step=0.5, key="other_escalation_tab5",
-                )
-            st.caption("Used only in the OPEX outlook. The levelized cost uses year-1 prices.")
-
-        # ---- Annual costs (year-1 prices) ----
+        # ---- Annual costs ----
         FULL_PLANT_CAPEX_ITEMS = [
             "Utility skid + Plant", "Nelion 1 + Monolith", "Nelion 2 + Monolith", "Nelion 3 & 4 + Monolith",
         ]
@@ -4291,27 +4271,6 @@ with tab5:
         )
         per_tonne = lambda p, v: (v / annual_yield_tonnes_map[p]) if annual_yield_tonnes_map[p] > 0 else None
 
-        # ---- OPEX outlook (escalated) ----
-        tariff_rate, other_rate = tariff_escalation / 100.0, other_escalation / 100.0
-        outlook_rows = []
-        for p in available_processes:
-            for year in range(1, int(outlook_years) + 1):
-                for order, line in enumerate(OPEX_LINES, start=1):
-                    rate = tariff_rate if line in ("Energy", "Water") else other_rate
-                    outlook_rows.append({
-                        "Configuration": p, "Year": year, "Cost line": line, "order": order,
-                        "Annual": annual_lines[p][line] * (1 + rate) ** (year - 1),
-                    })
-        outlook_df = pd.DataFrame(outlook_rows)
-        outlook_totals = (
-            outlook_df.groupby(["Configuration", "Year"], as_index=False)["Annual"].sum()
-            .sort_values(["Configuration", "Year"])
-        )
-        outlook_totals["Cumulative"] = outlook_totals.groupby("Configuration")["Annual"].cumsum()
-        outlook_totals["PerTonne"] = [
-            per_tonne(p, v) for p, v in zip(outlook_totals["Configuration"], outlook_totals["Annual"])
-        ]
-
         # ---- Excel report ----
         cost_workbook = build_cost_breakdown_workbook(
             available_processes, annual_yield_tonnes_map, annual_capex_map,
@@ -4325,8 +4284,6 @@ with tab5:
                 ("Capacity factor", capacity_factor),
                 ("CAPEX amortization (years)", amortization_years),
                 ("Other OPEX annualisation", "Quarterly cost / 90 days x 365"),
-                ("Outlook: electricity & water price rise (%/yr)", tariff_escalation),
-                ("Outlook: other OPEX rise (%/yr)", other_escalation),
             ] + [
                 (f"Water per cycle for {p} (L)", round(water_per_cycle_map[p], 1))
                 for p in available_processes
@@ -4334,18 +4291,6 @@ with tab5:
                 (f"CAPEX lines for {p}", ", ".join(CAPEX_ITEMS_BY_PROCESS.get(p, [])) or "none")
                 for p in available_processes
             ],
-            extra_sheets=[(
-                "OPEX outlook",
-                outlook_df.pivot_table(index=["Configuration", "Year"], columns="Cost line",
-                                       values="Annual", aggfunc="sum")
-                .reindex(columns=OPEX_LINES).add_suffix(" ($)").reset_index()
-                .assign(**{"Total OPEX ($)": lambda d: d[[f"{l} ($)" for l in OPEX_LINES]].sum(axis=1)})
-                .merge(outlook_totals[["Configuration", "Year", "Cumulative", "PerTonne"]]
-                       .rename(columns={"Cumulative": "Cumulative OPEX ($)", "PerTonne": "OPEX ($/t)"}),
-                       on=["Configuration", "Year"]),
-                f"Annual OPEX by line over {int(outlook_years)} years "
-                f"(electricity & water +{tariff_escalation:g}%/yr, other OPEX +{other_escalation:g}%/yr)",
-            )],
         )
 
         # ---- Header: title, configuration picker, download ----
@@ -4356,7 +4301,8 @@ with tab5:
                 st.caption(
                     f"Latest generated result · {len(available_processes)} configuration"
                     f"{'s' if len(available_processes) != 1 else ''} · {capacity_factor:.0%} capacity "
-                    "factor · year-1 prices"
+                    "factor · CAPEX amortized over "
+                    f"{amortization_years:g} years"
                 )
             with h_mid:
                 focus = st.selectbox(
@@ -4372,8 +4318,8 @@ with tab5:
                     key="download_cost_breakdown_tab5",
                     type="primary",
                     use_container_width=True,
-                    help="Summary, $/tonne and % contribution of every cost line, annual costs, the OPEX "
-                         "outlook and the assumptions used.",
+                    help="Summary, $/tonne and % contribution of every cost line, annual costs and "
+                         "the assumptions used.",
                 )
 
         focus_lc = levelized_cost_annual_map[focus]
@@ -4487,62 +4433,8 @@ with tab5:
                 )
                 st.altair_chart((line_bars + line_labels).properties(height=280), use_container_width=True)
 
-        # ---- Row 2: OPEX outlook | cumulative OPEX vs CAPEX ----
-        sel_lines = outlook_df[outlook_df["Configuration"] == focus]
-        sel_totals = outlook_totals[outlook_totals["Configuration"] == focus]
-        year1 = float(sel_totals["Annual"].iloc[0])
-        year_n = float(sel_totals["Annual"].iloc[-1])
-        capex_total = total_capex_map[focus]
-        crossover = sel_totals.loc[sel_totals["Cumulative"] >= capex_total, "Year"]
+        # ---- Row 2: configurations compared | plant performance ----
         with row2_left:
-            with st.container(border=True):
-                st.markdown(f"##### OPEX outlook · {int(outlook_years)} years")
-                st.caption(
-                    f"Electricity and water +{tariff_escalation:g}% a year, other costs "
-                    f"+{other_escalation:g}% a year: {_usd(year1)} in year 1 → {_usd(year_n)} in year "
-                    f"{int(outlook_years)}" + (f" ({year_n / year1 - 1:+.0%})." if year1 > 0 else ".")
-                )
-                yearly = alt.Chart(sel_lines).mark_bar().encode(
-                    x=alt.X("Year:O", title="Year", axis=alt.Axis(labelAngle=0)),
-                    y=alt.Y("sum(Annual):Q", title="$ per year", axis=alt.Axis(format="$,.0f")),
-                    color=alt.Color("Cost line:N", scale=opex_line_scale, sort=OPEX_LINES,
-                                    legend=alt.Legend(orient="bottom", title=None, columns=4)),
-                    order=alt.Order("order:Q"),
-                    tooltip=[
-                        alt.Tooltip("Year:O"), alt.Tooltip("Cost line:N"),
-                        alt.Tooltip("Annual:Q", title="$ per year", format="$,.0f"),
-                    ],
-                ).properties(height=260)
-                st.altair_chart(yearly, use_container_width=True)
-
-        with row2_right:
-            with st.container(border=True):
-                st.markdown("##### Cumulative OPEX against CAPEX")
-                st.caption(
-                    (f"Operating spend passes the {_usd(capex_total)} capital investment in year "
-                     f"{int(crossover.iloc[0])}.") if len(crossover) else
-                    (f"Operating spend stays below the {_usd(capex_total)} capital investment for "
-                     f"{int(outlook_years)} years.")
-                )
-                cum_line = alt.Chart(sel_totals).mark_line(
-                    point=alt.OverlayMarkDef(size=60, color=CATEGORICAL[1]), strokeWidth=2, color=CATEGORICAL[1],
-                ).encode(
-                    x=alt.X("Year:O", title="Year", axis=alt.Axis(labelAngle=0)),
-                    y=alt.Y("Cumulative:Q", title="$", axis=alt.Axis(format="$,.0f")),
-                    tooltip=[alt.Tooltip("Year:O"),
-                             alt.Tooltip("Cumulative:Q", title="Cumulative OPEX", format="$,.0f")],
-                )
-                capex_rule = alt.Chart(pd.DataFrame({"CAPEX": [capex_total]})).mark_rule(
-                    strokeDash=[6, 4], strokeWidth=2, color=CATEGORICAL[0],
-                ).encode(y="CAPEX:Q", tooltip=[alt.Tooltip("CAPEX:Q", title="Total CAPEX", format="$,.0f")])
-                capex_label = alt.Chart(pd.DataFrame({"CAPEX": [capex_total], "Year": [1]})).mark_text(
-                    align="left", dy=-8, color=CATEGORICAL[0], fontWeight="bold",
-                ).encode(x="Year:O", y="CAPEX:Q", text=alt.value("Total CAPEX"))
-                st.altair_chart((cum_line + capex_rule + capex_label).properties(height=300),
-                                use_container_width=True)
-
-        # ---- Row 3: configurations compared | plant performance ----
-        with row3_left:
             with st.container(border=True):
                 st.markdown("##### Cost per tonne by configuration")
                 if not costed:
@@ -4578,7 +4470,7 @@ with tab5:
                     )
                     st.altair_chart((bars + labels).properties(height=alt.Step(50)), use_container_width=True)
 
-        with row3_right:
+        with row2_right:
             with st.container(border=True):
                 st.markdown("##### Plant performance")
                 st.caption(f"Daily schedule results; annual = daily × 365 × {capacity_factor:.0%}.")
@@ -4598,8 +4490,8 @@ with tab5:
                 ])
                 st.dataframe(ops_df, use_container_width=True, hide_index=True)
 
-        # ---- Row 4: annual OPEX table, all configurations ----
-        with row4_box:
+        # ---- Row 3: annual OPEX table, all configurations ----
+        with row3_box:
             with st.container(border=True):
                 t_left, t_right = st.columns([3, 2], vertical_alignment="center")
                 with t_left:
