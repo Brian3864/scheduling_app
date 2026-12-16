@@ -4427,11 +4427,36 @@ with tab5:
                 unsafe_allow_html=True,
             )
 
-        # ---- Row 1: cost per tonne by line | annual OPEX by line ----
+        # ---- Row 1: cost per tonne by line | annual OPEX by line (donut charts) ----
+        def _donut(df, value_field, line_colors, value_fmt, tooltips):
+            """Donut of each cost line's share. The legend names each line with its value; a
+            line keeps the same colour as on every other chart (colour follows the line)."""
+            df = df[df[value_field] > 0].sort_values(value_field, ascending=False).copy()
+            df["Label"] = [f"{line}  {value_fmt(v)}" for line, v in zip(df["Cost line"], df[value_field])]
+            scale = alt.Scale(domain=df["Label"].tolist(),
+                              range=[line_colors[line] for line in df["Cost line"]])
+            base = alt.Chart(df).encode(
+                theta=alt.Theta(f"{value_field}:Q", stack=True),
+                color=alt.Color("Label:N", scale=scale, sort=df["Label"].tolist(),
+                                legend=alt.Legend(orient="right", title=None, labelFontSize=12,
+                                                  symbolType="circle")),
+                order=alt.Order(f"{value_field}:Q", sort="descending"),
+                tooltip=tooltips,
+            )
+            arcs = base.mark_arc(innerRadius=62, outerRadius=112, stroke="#ffffff", strokeWidth=2)
+            shares = base.transform_filter("datum.Share >= 0.04").mark_text(radius=134, fontSize=12).encode(
+                text=alt.Text("Share:Q", format=".0%"), color=alt.value("#555555"),
+            )
+            return (arcs + shares).properties(height=300)
+
+        cost_line_colors = dict(zip(cost_line_scale.domain, cost_line_scale.range))
         with row1_left:
             with st.container(border=True):
-                st.markdown("##### Cost per tonne by line")
-                st.caption("Annual cost of each line ÷ annual CO₂ captured.")
+                st.markdown(
+                    "##### Cost per tonne by line"
+                    + (f" · {_usd(focus_lc)} per tonne" if focus_lc is not None else "")
+                )
+                st.caption("Share of the levelized cost; annual cost of each line ÷ annual CO₂ captured.")
                 if focus_lc is None:
                     st.info("Not available: the yield for this configuration is 0.")
                 else:
@@ -4441,23 +4466,15 @@ with tab5:
                          "Share": annual_lines[focus][line] / (focus_opex + focus_capex)}
                         for line in COST_LINES
                     ])
-                    pt_order = pt_df.sort_values("PerTonne", ascending=False)["Cost line"].tolist()
-                    pt_bars = alt.Chart(pt_df).mark_bar(cornerRadiusEnd=4, size=20).encode(
-                        y=alt.Y("Cost line:N", sort=pt_order, title=None),
-                        x=alt.X("PerTonne:Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f"),
-                                  scale=alt.Scale(domain=[0, float(pt_df["PerTonne"].max()) * 1.15])),
-                        color=alt.Color("Cost line:N", scale=cost_line_scale, legend=None),
-                        tooltip=[
+                    st.altair_chart(
+                        _donut(pt_df, "PerTonne", cost_line_colors, lambda v: f"${v:,.0f}/t", [
                             alt.Tooltip("Cost line:N"),
                             alt.Tooltip("PerTonne:Q", title="$ per tonne", format="$,.2f"),
                             alt.Tooltip("Annual:Q", title="$ per year", format="$,.0f"),
                             alt.Tooltip("Share:Q", title="Share of cost", format=".1%"),
-                        ],
+                        ]),
+                        use_container_width=True,
                     )
-                    pt_labels = pt_bars.mark_text(align="left", dx=6).encode(
-                        text=alt.Text("PerTonne:Q", format="$,.0f"), color=alt.value("#666666"),
-                    )
-                    st.altair_chart((pt_bars + pt_labels).properties(height=280), use_container_width=True)
 
         with row1_right:
             with st.container(border=True):
@@ -4469,23 +4486,15 @@ with tab5:
                      "PerTonne": per_tonne(focus, annual_lines[focus][line])}
                     for line in OPEX_LINES
                 ])
-                line_order = opex_line_df.sort_values("Annual", ascending=False)["Cost line"].tolist()
-                line_bars = alt.Chart(opex_line_df).mark_bar(cornerRadiusEnd=4, size=20).encode(
-                    y=alt.Y("Cost line:N", sort=line_order, title=None),
-                    x=alt.X("Annual:Q", title="$ per year", axis=alt.Axis(format="$,.0f"),
-                              scale=alt.Scale(domain=[0, max(float(opex_line_df["Annual"].max()), 1.0) * 1.12])),
-                    color=alt.Color("Cost line:N", scale=opex_line_scale, legend=None),
-                    tooltip=[
+                st.altair_chart(
+                    _donut(opex_line_df, "Annual", cost_line_colors, lambda v: f"${v:,.0f}", [
                         alt.Tooltip("Cost line:N"),
                         alt.Tooltip("Annual:Q", title="$ per year", format="$,.0f"),
                         alt.Tooltip("Share:Q", title="Share of OPEX", format=".1%"),
                         alt.Tooltip("PerTonne:Q", title="$ per tonne", format="$,.2f"),
-                    ],
+                    ]),
+                    use_container_width=True,
                 )
-                line_labels = line_bars.mark_text(align="left", dx=6).encode(
-                    text=alt.Text("Share:Q", format=".0%"), color=alt.value("#666666"),
-                )
-                st.altair_chart((line_bars + line_labels).properties(height=280), use_container_width=True)
 
         # ---- Row 2: configurations compared | plant performance ----
         with row2_left:
