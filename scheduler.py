@@ -763,9 +763,23 @@ PAGES = {
     "Full Schedule Analysis": "🗓️  Full Schedule Analysis",
     "Advanced Interleaved Analysis": "⚙️  Advanced Interleaved Analysis",
 }
+def _logo_data_uri():
+    """The Octavia Carbon mark (assets/octavia_mark.png) as a data URI, or None if missing."""
+    import base64
+    from pathlib import Path
+    for base in (Path(__file__).resolve().parent, Path.cwd()):
+        logo = base / "assets" / "octavia_mark.png"
+        if logo.exists():
+            return "data:image/png;base64," + base64.b64encode(logo.read_bytes()).decode()
+    return None
+
+
+_logo = _logo_data_uri()
 st.sidebar.markdown(
-    '<div class="nav-brand"><div class="nav-brand-eyebrow">Octavia Carbon</div>'
-    '<div class="nav-brand-title">Nelion Cycle Schedule</div></div>',
+    '<div class="nav-brand">'
+    + (f'<div class="nav-logo"><img src="{_logo}" alt="Octavia Carbon logo"></div>' if _logo else "")
+    + '<div><div class="nav-brand-name">OCTAVIA CARBON</div>'
+    '<div class="nav-brand-title">Nelion Cycle Schedule</div></div></div>',
     unsafe_allow_html=True,
 )
 current_page = st.sidebar.radio(
@@ -951,10 +965,14 @@ st.markdown(
         background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14); border-radius: 12px;
     }
     [data-testid="stSidebar"] [data-testid="stExpander"] details * { color: #dcefe6; }
-    .nav-brand { padding: 4px 4px 14px 4px; }
-    .nav-brand-eyebrow { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.16em;
-                         text-transform: uppercase; color: #9be7c4 !important; }
-    .nav-brand-title { font-size: 1.35rem; font-weight: 800; color: #ffffff !important; margin-top: 2px; }
+    .nav-brand { display: flex; align-items: center; gap: 12px; padding: 2px 2px 16px 2px; }
+    .nav-logo { flex: 0 0 auto; width: 58px; height: 58px; border-radius: 16px; background: #ffffff;
+                display: flex; align-items: center; justify-content: center;
+                box-shadow: 0 6px 16px rgba(0,0,0,0.25); }
+    .nav-logo img { width: 50px; height: 50px; }
+    .nav-brand-name { font-size: 1.22rem; font-weight: 800; letter-spacing: 0.08em; line-height: 1.1;
+                      color: #ffffff !important; }
+    .nav-brand-title { font-size: 0.85rem; font-weight: 600; color: #9be7c4 !important; margin-top: 3px; }
     [data-testid="stSidebar"] [role="radiogroup"] { gap: 4px; }
     [data-testid="stSidebar"] [role="radiogroup"] label {
         width: 100%; padding: 10px 14px; border-radius: 12px; margin: 0;
