@@ -326,6 +326,59 @@ def _daily_water_by_meter(days=WATER_AVERAGE_DAYS):
         return None
 
 
+# Time columns water_meter_readings might carry, most precise first. If none of them
+# exists, reading_date is used as is (it may only hold a date).
+WATER_TIME_COLUMNS = ("reading_datetime", "reading_timestamp", "timestamp", "reading_time")
+
+
+@st.cache_data(ttl=300)
+def _water_readings_df():
+    """Boiler water and cooling tower readings as columns ts, meter, litres, or None
+    if the query fails. ts uses the most precise time the table records."""
+    try:
+        meters = ", ".join(f"'{m}'" for m in WATER_METERS)
+        df = pd.read_sql(
+            f"SELECT * FROM water_meter_readings WHERE meter_code IN ({meters})", _mysql_engine(),
+        )
+    except Exception:
+        return None
+    ts = pd.to_datetime(df["reading_date"], errors="coerce")
+    for col in WATER_TIME_COLUMNS:
+        if col in df.columns:
+            if col == "reading_time":  # time of day stored next to reading_date
+                ts = ts.dt.normalize() + pd.to_timedelta(df[col].astype(str), errors="coerce")
+            else:
+                ts = pd.to_datetime(df[col], errors="coerce")
+            break
+    out = pd.DataFrame({
+        "ts": ts,
+        "meter": df["meter_code"],
+        "litres": pd.to_numeric(df["volume_liters"], errors="coerce").fillna(0.0),
+    })
+    return out.dropna(subset=["ts"])
+
+
+def _cost_trend(ts, quantity, rate, end, span, freq):
+    """Quantity and cost per time bucket for the `span` of whole buckets ending with the
+    one that holds `end`: each record's quantity is summed into the bucket its timestamp
+    falls in (empty buckets are 0) and cost = quantity x rate. Also returns the total
+    quantity in the previous window of the same length, or None unless the data reaches
+    back to the start of that window (so a partly covered window isn't compared)."""
+    step = pd.Timedelta(freq)
+    periods = max(int(span / step), 1)
+    buckets = pd.date_range(end=end.floor(freq), periods=periods, freq=freq)
+    start, stop = buckets[0], buckets[-1] + step
+    in_window = (ts >= start) & (ts < stop)
+    series = pd.Series(quantity[in_window].to_numpy(), index=ts[in_window])
+    per_bucket = series.groupby(series.index.floor(freq)).sum().reindex(buckets, fill_value=0.0)
+    trend = pd.DataFrame({"Time": buckets, "Quantity": per_bucket.to_numpy()})
+    trend["Cost"] = trend["Quantity"] * rate
+    previous_start = start - periods * step
+    in_previous = (ts >= previous_start) & (ts < start)
+    previous = float(quantity[in_previous].sum()) if (ts <= previous_start).any() else None
+    return trend, previous
+
+
 def _module_average(plant_cycles_df, module, since=None):
     """(avg eTotal kWh, avg BAG CO2 kg) for one Module value's rows, or (0.0, 0.0)
     if there are none (or the log failed to load). Yield is sourced from BAG CO2
@@ -4103,6 +4156,7 @@ with tab5:
         kpi_box = st.container()
         row1_left, row1_right = st.columns(2, gap="medium")
         row2_left, row2_right = st.columns(2, gap="medium")
+        trend_box = st.container()
         row3_box = st.container()
         assumptions_box = st.expander("Assumptions: tariffs, water, CAPEX and operating costs")
 
@@ -4489,6 +4543,100 @@ with tab5:
                     for p in available_processes
                 ])
                 st.dataframe(ops_df, use_container_width=True, hide_index=True)
+
+        # ---- Live OPEX trend: actual energy and water use from the plant data ----
+        TREND_WINDOWS = {
+            "Last 6 hours": (pd.Timedelta(hours=6), "30min", "%H:%M"),
+            "Last 24 hours": (pd.Timedelta(hours=24), "1h", "%H:%M"),
+            "Last 7 days": (pd.Timedelta(days=7), "6h", "%d %b"),
+        }
+        with trend_box:
+            with st.container(border=True):
+                tr_left, tr_right = st.columns([3, 2], vertical_alignment="center")
+                with tr_left:
+                    st.markdown("##### Live OPEX trend · energy and water")
+                with tr_right:
+                    trend_period = st.segmented_control(
+                        "Period", list(TREND_WINDOWS), default="Last 24 hours",
+                        key="trend_period_tab5", label_visibility="collapsed",
+                    ) or "Last 24 hours"
+                st.caption(
+                    f"Actual plant data at the current tariffs ({_usd(cost_per_kwh, 2)}/kWh, "
+                    f"{_usd(cost_per_m3, 2)}/m³), up to the latest reading. Energy is counted at each "
+                    "cycle's start time."
+                )
+                span, freq, time_fmt = TREND_WINDOWS[trend_period]
+                energy_col, water_col = st.columns(2, gap="medium")
+
+                def _trend_chart(trend, color, quantity_title, quantity_fmt, x_fmt):
+                    return alt.Chart(trend).mark_line(
+                        strokeWidth=2, color=color, point=alt.OverlayMarkDef(size=45, color=color),
+                    ).encode(
+                        x=alt.X("Time:T", title=None, axis=alt.Axis(format=x_fmt, labelAngle=0)),
+                        y=alt.Y("Cost:Q", title="$ per period", axis=alt.Axis(format="$,.0f")),
+                        tooltip=[
+                            alt.Tooltip("Time:T", format="%d %b %H:%M"),
+                            alt.Tooltip("Cost:Q", title="Cost", format="$,.2f"),
+                            alt.Tooltip("Quantity:Q", title=quantity_title, format=quantity_fmt),
+                        ],
+                    ).properties(height=240)
+
+                def _trend_metric(column, label, total, previous, rate, unit_text):
+                    delta = None
+                    if previous:
+                        delta = f"{(total / (previous * rate) - 1):+.0%} vs previous period"
+                    column.metric(label, f"${total:,.0f}", delta, delta_color="inverse")
+                    column.caption(unit_text)
+
+                with energy_col:
+                    cycles_log = _plant_cycles_df()
+                    if cycles_log is None or "start_time" not in cycles_log.columns:
+                        st.info("Energy history isn't available (no connection to the plant cycle log).")
+                    else:
+                        cycle_ts = pd.to_datetime(cycles_log["start_time"], errors="coerce")
+                        cycle_kwh = cycles_log["eTotal kWh"].fillna(0.0)
+                        valid = cycle_ts.notna()
+                        energy_end = cycle_ts[valid].max()
+                        energy_trend, energy_prev = _cost_trend(
+                            cycle_ts[valid], cycle_kwh[valid], cost_per_kwh, energy_end, span, freq,
+                        )
+                        _trend_metric(
+                            st, f"Energy cost · {trend_period.lower()}", energy_trend["Cost"].sum(),
+                            energy_prev, cost_per_kwh,
+                            f"{energy_trend['Quantity'].sum():,.0f} kWh up to {energy_end:%d %b %H:%M}",
+                        )
+                        st.altair_chart(
+                            _trend_chart(energy_trend, CATEGORICAL[1], "kWh", ",.1f", time_fmt),
+                            use_container_width=True,
+                        )
+
+                with water_col:
+                    water_log = _water_readings_df()
+                    if water_log is None or water_log.empty:
+                        st.info("Water history isn't available (no connection to the water meter readings).")
+                    else:
+                        daily_only = bool((water_log["ts"] == water_log["ts"].dt.normalize()).all())
+                        water_span, water_freq, water_fmt = span, freq, time_fmt
+                        if daily_only:
+                            # Readings carry a date only, so the finest trend is one point per day.
+                            water_span, water_freq, water_fmt = max(span, pd.Timedelta(days=7)), "1D", "%d %b"
+                        water_end = water_log["ts"].max()
+                        water_trend, water_prev = _cost_trend(
+                            water_log["ts"], water_log["litres"], cost_per_litre, water_end, water_span, water_freq,
+                        )
+                        _trend_metric(
+                            st,
+                            "Water cost · " + ("last 7 days" if daily_only and span < pd.Timedelta(days=7)
+                                               else trend_period.lower()),
+                            water_trend["Cost"].sum(), water_prev, cost_per_litre,
+                            f"{water_trend['Quantity'].sum():,.0f} L (boiler + cooling tower) up to "
+                            f"{water_log['ts'].max():%d %b}"
+                            + (" · meters record daily totals, so water is shown by day" if daily_only else ""),
+                        )
+                        st.altair_chart(
+                            _trend_chart(water_trend, CATEGORICAL[2], "Litres", ",.0f", water_fmt),
+                            use_container_width=True,
+                        )
 
         # ---- Row 3: annual OPEX table, all configurations ----
         with row3_box:
