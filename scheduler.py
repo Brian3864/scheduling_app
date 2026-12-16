@@ -4110,24 +4110,70 @@ with tab5:
     st.markdown(
         """
 <style>
-.db-empty { border: 1px dashed rgba(128,128,128,0.45); border-radius: 16px; padding: 40px 32px;
-            text-align: center; margin: 24px 0; }
-.db-empty h3 { margin: 0 0 8px 0; }
-.db-empty p { opacity: 0.75; margin: 4px 0; }
-.db-kpis { display: grid; grid-template-columns: 1.9fr repeat(5, 1fr); gap: 12px; margin: 6px 0 18px 0; }
+/* ---------- empty state ---------- */
+.db-empty { background: #ffffff; border: 1px dashed #b9cfc5; border-radius: 18px; padding: 44px 32px;
+            text-align: center; margin: 24px 0; box-shadow: 0 6px 20px rgba(16,48,40,0.06); }
+.db-empty h3 { margin: 0 0 8px 0; color: #0b3d2e; }
+.db-empty p { color: #4d615a; margin: 4px 0; }
+
+/* ---------- banner ---------- */
+.db-banner { position: relative; overflow: hidden; border-radius: 20px; padding: 26px 30px 22px;
+             margin: 4px 0 14px 0; color: #ffffff;
+             background: radial-gradient(circle at 88% 20%, rgba(155,231,196,0.35) 0, rgba(155,231,196,0) 38%),
+                         linear-gradient(120deg, #072b21 0%, #0b3d2e 45%, #127a5a 100%);
+             box-shadow: 0 10px 28px rgba(7,43,33,0.28); }
+.db-banner::after { content: ""; position: absolute; right: -60px; bottom: -90px; width: 260px; height: 260px;
+                    border-radius: 50%; border: 36px solid rgba(255,255,255,0.06); }
+.db-eyebrow { font-size: 0.74rem; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
+              color: #9be7c4; }
+.db-title { font-size: 2rem; font-weight: 800; line-height: 1.15; margin: 6px 0 12px 0; color: #ffffff; }
+.db-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.db-chip { background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.22); color: #e6fff4;
+           border-radius: 999px; padding: 4px 12px; font-size: 0.82rem; font-weight: 600; }
+
+/* ---------- toolbar (configuration picker + download) ---------- */
+.st-key-dbtoolbar { background: #ffffff; border: 1px solid #dfe9e4; border-radius: 16px;
+                    padding: 12px 18px 14px; box-shadow: 0 4px 14px rgba(16,48,40,0.05); }
+
+/* ---------- KPI strip ---------- */
+.db-kpis { display: grid; grid-template-columns: 1.9fr repeat(5, 1fr); gap: 14px; margin: 16px 0 20px 0; }
 @media (max-width: 1200px) { .db-kpis { grid-template-columns: repeat(3, 1fr); }
                              .db-hero { grid-column: 1 / -1; } }
-.db-hero { background: linear-gradient(135deg, #0b3d2e 0%, #11694f 100%); color: #ffffff;
-           border-radius: 14px; padding: 18px 22px; box-shadow: 0 6px 18px rgba(11,61,46,0.25); }
+.db-hero { position: relative; overflow: hidden; color: #ffffff; border-radius: 18px; padding: 20px 24px;
+           background: linear-gradient(140deg, #0b3d2e 0%, #11694f 60%, #1f9c73 100%);
+           box-shadow: 0 10px 26px rgba(11,61,46,0.30); }
+.db-hero::after { content: ""; position: absolute; right: -40px; top: -40px; width: 150px; height: 150px;
+                  border-radius: 50%; background: rgba(255,255,255,0.08); }
 .db-hero .db-label { color: #9be7c4; }
-.db-hero-value { font-size: 2.9rem; font-weight: 800; line-height: 1.05; margin-top: 6px; }
-.db-hero-unit { font-size: 1rem; font-weight: 600; color: #c8f2df; margin-left: 4px; }
-.db-hero-note { font-size: 0.9rem; color: #e6fff4; margin-top: 8px; }
-.db-card { border: 1px solid rgba(128,128,128,0.25); background: rgba(128,128,128,0.05);
-           border-radius: 14px; padding: 16px 18px; }
-.db-label { font-size: 0.74rem; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; opacity: 0.8; }
-.db-value { font-size: 1.85rem; font-weight: 800; line-height: 1.15; margin-top: 8px; }
-.db-unit { font-size: 0.82rem; opacity: 0.7; margin-top: 2px; }
+.db-hero .db-label::before { background: #9be7c4; }
+.db-hero-value { font-size: 3rem; font-weight: 800; line-height: 1.05; margin-top: 8px; letter-spacing: -0.02em; }
+.db-hero-unit { font-size: 1rem; font-weight: 600; color: #c8f2df; margin-left: 6px; }
+.db-hero-note { display: inline-block; font-size: 0.86rem; color: #ffffff; margin-top: 12px;
+                background: rgba(255,255,255,0.14); border-radius: 999px; padding: 4px 12px; }
+.db-card { position: relative; background: #ffffff; border: 1px solid #e3ebe7; border-radius: 18px;
+           padding: 18px 18px 16px; box-shadow: 0 6px 18px rgba(16,48,40,0.06);
+           border-top: 5px solid var(--accent); }
+.db-label { display: flex; align-items: center; gap: 7px; font-size: 0.72rem; font-weight: 700;
+            letter-spacing: 0.1em; text-transform: uppercase; color: #4d615a; }
+.db-label::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.db-value { font-size: 1.9rem; font-weight: 800; line-height: 1.15; margin-top: 10px; color: #16302a;
+            letter-spacing: -0.01em; }
+.db-unit { font-size: 0.8rem; color: #6b7d77; margin-top: 3px; }
+
+/* ---------- chart / table panels ---------- */
+[class*="st-key-dbpanel"] { background: #ffffff; border: 1px solid #e3ebe7 !important;
+                            border-radius: 18px !important; box-shadow: 0 6px 18px rgba(16,48,40,0.06);
+                            padding: 18px 20px 12px !important; }
+[class*="st-key-dbpanel"] h5 { display: flex; align-items: center; gap: 10px; color: #16302a;
+                               font-weight: 700; padding-bottom: 2px; }
+[class*="st-key-dbpanel"] h5::before { content: ""; flex: 0 0 auto; width: 6px; height: 20px;
+                                       border-radius: 3px; background: var(--panel-accent, #11694f); }
+.st-key-dbpanel_cost { --panel-accent: #257de0; }
+.st-key-dbpanel_opex { --panel-accent: #f47230; }
+.st-key-dbpanel_configs { --panel-accent: #6a4ce2; }
+.st-key-dbpanel_perf { --panel-accent: #008a17; }
+.st-key-dbpanel_trend { --panel-accent: #00b894; }
+.st-key-dbpanel_table { --panel-accent: #f2a600; }
 </style>
 """,
         unsafe_allow_html=True,
@@ -4317,6 +4363,17 @@ with tab5:
         featured = costed[0] if costed else available_processes[0]
         # Fixed categorical order (validated palette): a cost line keeps its colour on every chart.
         CATEGORICAL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+        def _show_chart(chart, use_container_width=True):
+            """Render an Altair chart with the dashboard's quiet axes, light grid and no frame."""
+            st.altair_chart(
+                chart.configure(background="transparent").configure_view(strokeWidth=0)
+                .configure_axis(gridColor="#edf2ef", domainColor="#cfdad5", tickColor="#cfdad5",
+                                labelColor="#5b6b66", titleColor="#5b6b66", labelFontSize=11,
+                                titleFontSize=12, titleFontWeight="normal")
+                .configure_legend(labelColor="#33443f", labelFontSize=12),
+                use_container_width=use_container_width,
+            )
+
         cost_line_scale = alt.Scale(
             domain=COST_LINES, range=[CATEGORICAL[i % len(CATEGORICAL)] for i in range(len(COST_LINES))],
         )
@@ -4349,32 +4406,39 @@ with tab5:
 
         # ---- Header: title, configuration picker, download ----
         with header_box:
-            h_left, h_mid, h_right = st.columns([3, 2, 1.4], vertical_alignment="bottom")
-            with h_left:
-                st.markdown("## Capture Cost Dashboard")
-                st.caption(
-                    f"Latest generated result · {len(available_processes)} configuration"
-                    f"{'s' if len(available_processes) != 1 else ''} · {capacity_factor:.0%} capacity "
-                    "factor · CAPEX amortized over "
-                    f"{amortization_years:g} years"
-                )
-            with h_mid:
-                focus = st.selectbox(
-                    "Configuration", available_processes, index=available_processes.index(featured),
-                    key="dashboard_config",
-                )
-            with h_right:
-                st.download_button(
-                    "Download report (.xlsx)",
-                    data=cost_workbook,
-                    file_name="capex_opex_breakdown_per_tonne.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key="download_cost_breakdown_tab5",
-                    type="primary",
-                    use_container_width=True,
-                    help="Summary, $/tonne and % contribution of every cost line, annual costs and "
-                         "the assumptions used.",
-                )
+            chips = [
+                f"{len(available_processes)} configuration{'s' if len(available_processes) != 1 else ''}",
+                f"{capacity_factor:.0%} capacity factor",
+                f"CAPEX amortized over {amortization_years:g} years",
+                f"Electricity &#36;{cost_per_kwh:.2f}/kWh",
+                f"Water &#36;{cost_per_m3:.2f}/m³",
+            ]
+            st.markdown(
+                '<div class="db-banner"><div class="db-eyebrow">Nelion · latest generated result</div>'
+                '<div class="db-title">Capture Cost Dashboard</div><div class="db-chips">'
+                + "".join(f'<span class="db-chip">{chip}</span>' for chip in chips)
+                + "</div></div>",
+                unsafe_allow_html=True,
+            )
+            with st.container(key="dbtoolbar"):
+                h_mid, h_right = st.columns([3, 1.3], vertical_alignment="bottom")
+                with h_mid:
+                    focus = st.selectbox(
+                        "Configuration", available_processes, index=available_processes.index(featured),
+                        key="dashboard_config",
+                    )
+                with h_right:
+                    st.download_button(
+                        "Download report (.xlsx)",
+                        data=cost_workbook,
+                        file_name="capex_opex_breakdown_per_tonne.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="download_cost_breakdown_tab5",
+                        type="primary",
+                        use_container_width=True,
+                        help="Summary, $/tonne and % contribution of every cost line, annual costs and "
+                             "the assumptions used.",
+                    )
 
         focus_lc = levelized_cost_annual_map[focus]
         focus_opex = annual_opex_map[focus]
@@ -4402,16 +4466,16 @@ with tab5:
             opex_share = focus_opex / (focus_opex + focus_capex) if (focus_opex + focus_capex) > 0 else 0
             idle = comparison[focus].get("Avg Idle (min)")
             cards = [
-                ("CAPEX", _money(per_tonne(focus, focus_capex)), "per tonne CO₂"),
-                ("OPEX", _money(per_tonne(focus, focus_opex)), f"per tonne · {opex_share:.0%} of cost"),
-                ("CO₂ captured", f"{annual_yield_tonnes_map[focus]:,.1f}", "tonnes per year"),
-                ("Cycles", f"{comparison[focus]['Total Cycles']}", "complete cycles per day"),
-                ("Idle time", f"{idle:,.0f}" if idle is not None else "—", "min per unit per day"),
+                ("CAPEX", _money(per_tonne(focus, focus_capex)), "per tonne CO₂", "#257de0"),
+                ("OPEX", _money(per_tonne(focus, focus_opex)), f"per tonne · {opex_share:.0%} of cost", "#f47230"),
+                ("CO₂ captured", f"{annual_yield_tonnes_map[focus]:,.1f}", "tonnes per year", "#00b894"),
+                ("Cycles", f"{comparison[focus]['Total Cycles']}", "complete cycles per day", "#6a4ce2"),
+                ("Idle time", f"{idle:,.0f}" if idle is not None else "—", "min per unit per day", "#f2a600"),
             ]
             cards_html = "".join(
-                f'<div class="db-card"><div class="db-label">{label}</div>'
+                f'<div class="db-card" style="--accent: {accent}"><div class="db-label">{label}</div>'
                 f'<div class="db-value">{value}</div><div class="db-unit">{unit}</div></div>'
-                for label, value, unit in cards
+                for label, value, unit, accent in cards
             )
             st.markdown(
                 f"""
@@ -4451,7 +4515,7 @@ with tab5:
 
         cost_line_colors = dict(zip(cost_line_scale.domain, cost_line_scale.range))
         with row1_left:
-            with st.container(border=True):
+            with st.container(border=True, key="dbpanel_cost"):
                 st.markdown(
                     "##### Cost per tonne by line"
                     + (f" · {_usd(focus_lc)} per tonne" if focus_lc is not None else "")
@@ -4466,7 +4530,7 @@ with tab5:
                          "Share": annual_lines[focus][line] / (focus_opex + focus_capex)}
                         for line in COST_LINES
                     ])
-                    st.altair_chart(
+                    _show_chart(
                         _donut(pt_df, "PerTonne", cost_line_colors, lambda v: f"${v:,.0f}/t", [
                             alt.Tooltip("Cost line:N"),
                             alt.Tooltip("PerTonne:Q", title="$ per tonne", format="$,.2f"),
@@ -4477,7 +4541,7 @@ with tab5:
                     )
 
         with row1_right:
-            with st.container(border=True):
+            with st.container(border=True, key="dbpanel_opex"):
                 st.markdown(f"##### Annual OPEX by line · {_usd(focus_opex)} per year")
                 st.caption("Energy and water scale with cycles; the other lines are fixed quarterly costs.")
                 opex_line_df = pd.DataFrame([
@@ -4486,7 +4550,7 @@ with tab5:
                      "PerTonne": per_tonne(focus, annual_lines[focus][line])}
                     for line in OPEX_LINES
                 ])
-                st.altair_chart(
+                _show_chart(
                     _donut(opex_line_df, "Annual", cost_line_colors, lambda v: f"${v:,.0f}", [
                         alt.Tooltip("Cost line:N"),
                         alt.Tooltip("Annual:Q", title="$ per year", format="$,.0f"),
@@ -4498,7 +4562,7 @@ with tab5:
 
         # ---- Row 2: configurations compared | plant performance ----
         with row2_left:
-            with st.container(border=True):
+            with st.container(border=True, key="dbpanel_configs"):
                 st.markdown("##### Cost per tonne by configuration")
                 if not costed:
                     st.info("Not available: the latest result's yield is 0.")
@@ -4531,10 +4595,10 @@ with tab5:
                     labels = alt.Chart(totals_df).mark_text(align="left", dx=6, fontWeight="bold").encode(
                         y=y_enc, x="Total:Q", text=alt.Text("Total:Q", format="$,.0f"),
                     )
-                    st.altair_chart((bars + labels).properties(height=alt.Step(50)), use_container_width=True)
+                    _show_chart((bars + labels).properties(height=alt.Step(50)), use_container_width=True)
 
         with row2_right:
-            with st.container(border=True):
+            with st.container(border=True, key="dbpanel_perf"):
                 st.markdown("##### Plant performance")
                 st.caption(f"Daily schedule results; annual = daily × 365 × {capacity_factor:.0%}.")
                 ops_df = pd.DataFrame([
@@ -4560,7 +4624,7 @@ with tab5:
             "Last 7 days": (pd.Timedelta(days=7), "6h", "%d %b"),
         }
         with trend_box:
-            with st.container(border=True):
+            with st.container(border=True, key="dbpanel_trend"):
                 tr_left, tr_right = st.columns([3, 2], vertical_alignment="center")
                 with tr_left:
                     st.markdown("##### Live OPEX trend · energy and water per tonne CO₂")
@@ -4605,8 +4669,19 @@ with tab5:
                     return out, period, previous
 
                 def _trend_chart(trend, color, quantity_title, quantity_fmt, x_fmt):
-                    return alt.Chart(trend).mark_line(
-                        strokeWidth=2, color=color, point=alt.OverlayMarkDef(size=45, color=color),
+                    fill = alt.Chart(trend).mark_area(
+                        opacity=0.35,
+                        color=alt.Gradient(
+                            gradient="linear", x1=1, x2=1, y1=1, y2=0,
+                            stops=[alt.GradientStop(color="#ffffff", offset=0),
+                                   alt.GradientStop(color=color, offset=1)],
+                        ),
+                    ).encode(
+                        x=alt.X("Time:T", title=None, axis=alt.Axis(format=x_fmt, labelAngle=0)),
+                        y=alt.Y("PerTonne:Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f")),
+                    )
+                    return fill + alt.Chart(trend).mark_line(
+                        strokeWidth=2.5, color=color, point=alt.OverlayMarkDef(size=45, color=color, filled=True),
                     ).encode(
                         x=alt.X("Time:T", title=None, axis=alt.Axis(format=x_fmt, labelAngle=0)),
                         y=alt.Y("PerTonne:Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f")),
@@ -4641,7 +4716,7 @@ with tab5:
                             f"{_usd(energy_trend['Cost'].sum())} for {energy_trend['Quantity'].sum():,.0f} kWh · "
                             f"{energy_trend['CO2kg'].sum() / 1000:,.2f} t CO₂ · up to {energy_end:%d %b %H:%M}",
                         )
-                        st.altair_chart(
+                        _show_chart(
                             _trend_chart(energy_trend, CATEGORICAL[1], "kWh", ",.1f", time_fmt),
                             use_container_width=True,
                         )
@@ -4678,14 +4753,14 @@ with tab5:
                             f"{water_end:%d %b}"
                             + (" · meters record daily totals, so water is shown by day" if daily_only else ""),
                         )
-                        st.altair_chart(
+                        _show_chart(
                             _trend_chart(water_trend, CATEGORICAL[2], "Litres", ",.0f", water_fmt),
                             use_container_width=True,
                         )
 
         # ---- Row 3: annual OPEX table, all configurations ----
         with row3_box:
-            with st.container(border=True):
+            with st.container(border=True, key="dbpanel_table"):
                 t_left, t_right = st.columns([3, 2], vertical_alignment="center")
                 with t_left:
                     st.markdown("##### Annual OPEX breakdown · all configurations")
