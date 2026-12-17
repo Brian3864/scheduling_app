@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import altair as alt
 import numpy as np
 import html as html_lib
+import functools
 import sqlalchemy
 from google.cloud.sql.connector import Connector
 from google.oauth2 import service_account
@@ -677,28 +678,35 @@ def get_versioned_default_table(state_key, expected_columns, version, build_fn):
         st.session_state[state_key] = table.astype({c: float for c in minute_cols})
     return st.session_state[state_key]
 
-# The downloadable report analyses actual plant costs over this period (end exclusive).
+# The downloadable reports analyse actual plant costs from REPORT_START to REPORT_END
+# (exclusive); an end of None means up to the latest cycle in the log (the same dates the
+# app's 4-4 and water defaults use).
 REPORT_START = pd.Timestamp("2026-11-01")
-REPORT_END = pd.Timestamp("2026-11-29")  # covers 1-28 Nov 2026
+REPORT_END = None
 
 
-def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost_per_litre,
-                             misc_rows, capex_items, amortization_years, configuration):
-    """Excel report (bytes) of actual plant costs for [start, end): energy from the cycle log
+def period_cost_analysis(cycles_df, water_df, start, end, cost_per_kwh, cost_per_litre,
+                         misc_rows, capex_items, amortization_years, configuration):
+    """Actual plant costs for [start, end), projected to one year: energy from the cycle log
     (eTotal, by cycle start), water from the boiler and cooling-tower meters, CO2 from BAG CO2,
-    the quarterly cost lines prorated to the period (quarterly / 90 x days) and whole-plant
-    CAPEX amortized and prorated (CAPEX / years / 365 x days). Sheets: Summary (headline
-    figures and every cost line as $, $ per tonne and share), Daily, By module, Assumptions.
-    `capex_items` is the CAPEX of `configuration` (the one selected on the dashboard)."""
-    from io import BytesIO
-    from openpyxl.styles import Alignment, Font, PatternFill
-    from openpyxl.utils import get_column_letter
-
-    days = (end - start).days
+    fixed costs at their annual amount (quarterly / 90 x 365) and the CAPEX of `configuration`
+    amortized. `end` None = up to the latest cycle. Returns a dict of the tables both report
+    formats use (headline, cost_table, daily, by_module, assumptions) and key metrics."""
+    ts = pd.to_datetime(cycles_df["start_time"], errors="coerce")
+    if end is None:
+        # Up to the last complete day of data: a day still being logged would give a
+        # full-day water reading against part of that day's CO2.
+        latest = ts[ts >= start].max()
+        if pd.isna(latest):
+            end = start + pd.Timedelta(days=1)
+        else:
+            end = latest.normalize() + (pd.Timedelta(days=1) if latest - latest.normalize() >= pd.Timedelta(hours=23)
+                                        else pd.Timedelta(0))
+            end = max(end, start + pd.Timedelta(days=1))
+    days = max((end - start).days, 1)
     last_day = end - pd.Timedelta(days=1)
     period_label = f"{start:%d %b %Y} to {last_day:%d %b %Y}"
 
-    ts = pd.to_datetime(cycles_df["start_time"], errors="coerce")
     cycles = cycles_df[(ts >= start) & (ts < end)].copy()
     cycles["Date"] = pd.to_datetime(cycles["start_time"]).dt.normalize()
     cycles["kWh"] = pd.to_numeric(cycles["eTotal kWh"], errors="coerce").fillna(0.0)
@@ -722,7 +730,7 @@ def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost
     capex_total = float(sum(capex_items.values()))
     capex_daily = capex_total / amortization_years / 365
 
-    # ---- One-year projection: the 1-28 Nov data is the basis, the analysis is annual ----
+    # ---- One-year projection: the period's data is the basis, the analysis is annual ----
     annual_factor = 365 / days
     annual_tonnes = tonnes * annual_factor
     annual_kwh = kwh * annual_factor
@@ -824,6 +832,27 @@ def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost
         columns=["Assumption", "Value"],
     )
 
+    return {
+        "period_label": period_label, "days": days, "headline": headline, "cost_table": cost_table,
+        "daily": daily, "by_module": by_module, "assumptions": assumptions,
+        "metrics": {"levelized": per_t(total), "opex_pt": per_t(opex), "capex_pt": per_t(capex),
+                    "total": total, "opex": opex, "capex": capex, "annual_tonnes": annual_tonnes,
+                    "kwh_per_kg": (kwh / co2_kg) if co2_kg > 0 else None, "cycles": int(len(cycles)),
+                    "no_co2": no_co2},
+    }
+
+
+def build_period_cost_report(analysis, configuration, extra_sheets=()):
+    """Excel breakdown (bytes) of a period_cost_analysis() result: the annual levelized-cost
+    sheet, daily and by-module basis data, assumptions, plus any (sheet, DataFrame, title)
+    extra sheets (the dashboard breakdown)."""
+    from io import BytesIO
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    period_label = analysis["period_label"]
+    headline, cost_table = analysis["headline"], analysis["cost_table"]
+    daily, by_module, assumptions = analysis["daily"], analysis["by_module"], analysis["assumptions"]
     header_fill = PatternFill("solid", fgColor="0B3D2E")
 
     def write(writer, sheet, df, title, startrow=0):
@@ -855,9 +884,214 @@ def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost
         writer.sheets[sheet].column_dimensions["A"].width = 46
         writer.sheets[sheet].column_dimensions["B"].width = 30
         writer.sheets[sheet].column_dimensions["F"].width = 70
+        for extra_sheet, extra_df, extra_title in extra_sheets:
+            write(writer, extra_sheet, extra_df, extra_title)
         write(writer, "Daily data", daily, f"Basis data, day by day: {period_label}")
         write(writer, "By module", by_module, f"Basis data by module group: {period_label}")
         write(writer, "Assumptions", assumptions, "Inputs used for this report")
+    return buf.getvalue()
+
+
+def build_excel_report(cycles_df, water_df, analysis_kwargs, configuration, extra_sheets):
+    """Excel breakdown for the download button (run on click)."""
+    return build_period_cost_report(
+        period_cost_analysis(cycles_df, water_df, **analysis_kwargs), configuration, extra_sheets,
+    )
+
+
+def build_dashboard_pdf(info, kpis, hero_note, pt_lines, opex_lines, config_rows, ops_df, opex_table_df,
+                        assumptions_rows, line_colors, cycles_df=None, water_df=None, analysis_kwargs=None):
+    """PDF report (bytes, A4 landscape): page 1 the dashboard's headline cards and the two
+    donuts, page 2 the configuration comparison, plant performance and annual OPEX table,
+    page 3 actual plant data for the report period projected to a year, page 4 assumptions."""
+    from io import BytesIO
+    import matplotlib
+    from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.figure import Figure
+    from matplotlib.patches import FancyBboxPatch, Rectangle
+
+    dark, green, mint, ink, muted, rule = "#0b3d2e", "#11694f", "#9be7c4", "#16302a", "#5b6b66", "#dfe9e4"
+    a4 = (11.69, 8.27)
+    actual = None
+    if cycles_df is not None and analysis_kwargs:
+        actual = period_cost_analysis(cycles_df, water_df, **analysis_kwargs)
+
+    def money(v, d=0):
+        return "—" if v is None or (isinstance(v, float) and np.isnan(v)) else f"${v:,.{d}f}"
+
+    def num(v, d=1):
+        return "—" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:,.{d}f}"
+
+    def new_page(title, subtitle):
+        fig = Figure(figsize=a4)
+        fig.patch.set_facecolor("white")
+        fig.add_artist(Rectangle((0, 0.9), 1, 0.1, transform=fig.transFigure, color=dark, zorder=0))
+        fig.text(0.04, 0.957, title, color="white", fontsize=20, fontweight="bold", va="center")
+        fig.text(0.04, 0.917, subtitle, color=mint, fontsize=9.5, va="center")
+        fig.text(0.96, 0.957, "OCTAVIA CARBON", color="white", fontsize=11, fontweight="bold", ha="right", va="center")
+        fig.text(0.96, 0.02, f"Nelion Cycle Schedule · generated {info['generated']}", color=muted,
+                 fontsize=7.5, ha="right")
+        return fig
+
+    def card(fig, x, y, w, h, label, value, unit, hero=False):
+        fig.add_artist(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0,rounding_size=0.012",
+                                      transform=fig.transFigure, facecolor=green if hero else "#ffffff",
+                                      edgecolor=green if hero else rule, linewidth=1))
+        fig.text(x + 0.012, y + h - 0.032, label.upper(), fontsize=7.5, fontweight="bold",
+                 color=mint if hero else muted)
+        fig.text(x + 0.012, y + h * 0.38, value, fontsize=24 if hero else 17, fontweight="bold",
+                 color="white" if hero else ink)
+        fig.text(x + 0.012, y + 0.02, unit, fontsize=8, color=mint if hero else muted)
+
+    def donut(ax, items, fmt, title):
+        items = sorted([(n, v) for n, v in items if v and v > 0], key=lambda item: -item[1])
+        ax.set_title(title, loc="left", fontsize=11.5, fontweight="bold", color=ink, pad=14)
+        if not items:
+            ax.axis("off")
+            ax.text(0.5, 0.5, "Not available", ha="center", color=muted, transform=ax.transAxes)
+            return
+        values = [v for _, v in items]
+        total = sum(values)
+        wedges, _ = ax.pie(values, colors=[line_colors.get(n, "#999999") for n, _ in items], startangle=90,
+                           counterclock=False, wedgeprops={"width": 0.38, "edgecolor": "white", "linewidth": 1.5})
+        for wedge, (_, v) in zip(wedges, items):
+            if v / total >= 0.04:
+                angle = np.deg2rad((wedge.theta1 + wedge.theta2) / 2)
+                ax.text(1.18 * np.cos(angle), 1.18 * np.sin(angle), f"{v / total:.0%}", ha="center",
+                        va="center", fontsize=8, color=muted)
+        ax.legend(wedges, [f"{n}  {fmt(v)}" for n, v in items], loc="center left", bbox_to_anchor=(1.08, 0.5),
+                  frameon=False, fontsize=8.5)
+        ax.set_aspect("equal")
+
+    def table(ax, df, title, formats=None, font=8):
+        formats = formats or {}
+        ax.axis("off")
+        ax.set_title(title, loc="left", fontsize=11.5, fontweight="bold", color=ink, pad=8)
+        if df is None or df.empty:
+            ax.text(0, 0.9, "Not available", color=muted, transform=ax.transAxes)
+            return
+        cells = [[formats.get(col, lambda v: v if isinstance(v, str) else num(v))(row[col]) for col in df.columns]
+                 for _, row in df.iterrows()]
+        tbl = ax.table(cellText=cells, colLabels=list(df.columns), loc="upper left", cellLoc="right", colLoc="center")
+        tbl.auto_set_font_size(False)
+        tbl.set_fontsize(font)
+        tbl.auto_set_column_width(list(range(len(df.columns))))
+        tbl.scale(1, 1.35)
+        for (r, c), cell in tbl.get_celld().items():
+            cell.set_edgecolor(rule)
+            if r == 0:
+                cell.set_facecolor(dark)
+                cell.get_text().set_color("white")
+                cell.get_text().set_fontweight("bold")
+            elif c == 0:
+                cell.get_text().set_horizontalalignment("left")
+
+    buf = BytesIO()
+    with matplotlib.rc_context({"text.parse_math": False, "font.size": 9}), PdfPages(buf) as pdf:
+        subtitle = (f"{info['configuration']} · plant data {info['period']} · {info['capacity']} capacity factor · "
+                    f"CAPEX amortized over {info['years']} years")
+
+        # Page 1: headline cards + donuts (the dashboard section)
+        fig = new_page("Capture Cost Report", subtitle)
+        hero_w, gap = 0.25, 0.012
+        small_w = (0.92 - hero_w - gap * (len(kpis) - 1)) / (len(kpis) - 1)
+        x = 0.04
+        for i, (label, value, unit) in enumerate(kpis):
+            w = hero_w if i == 0 else small_w
+            card(fig, x, 0.70, w, 0.16, label, value, unit, hero=(i == 0))
+            x += w + gap
+        fig.text(0.04, 0.665, hero_note, fontsize=9, color=green, fontweight="bold")
+        donut(fig.add_axes([0.04, 0.08, 0.26, 0.54]), pt_lines, lambda v: f"${v:,.0f}/t",
+              f"Cost per tonne by line · {kpis[0][1]} per tonne")
+        donut(fig.add_axes([0.52, 0.08, 0.26, 0.54]), opex_lines, lambda v: f"${v:,.0f}",
+              f"Annual OPEX by line · {money(sum(v for _, v in opex_lines))} per year")
+        pdf.savefig(fig)
+
+        # Page 2: configurations compared, plant performance, annual OPEX
+        fig = new_page("Configurations compared", subtitle)
+        ax = fig.add_axes([0.2, 0.55, 0.72, 0.27])
+        ax.set_title("Cost per tonne by configuration", loc="left", fontsize=11.5, fontweight="bold", color=ink, pad=10)
+        if config_rows:
+            names = [name for name, _, _ in config_rows][::-1]
+            lefts = [0.0] * len(names)
+            for line in line_colors:
+                widths = [dict(cfg_lines).get(line, 0.0) or 0.0 for _, cfg_lines, _ in config_rows][::-1]
+                ax.barh(names, widths, left=lefts, color=line_colors[line], label=line, height=0.55,
+                        edgecolor="white", linewidth=1)
+                lefts = [l + w for l, w in zip(lefts, widths)]
+            for i, (_, _, total) in enumerate(config_rows[::-1]):
+                ax.text(lefts[i] * 1.01, i, money(total), va="center", fontsize=9, fontweight="bold", color=ink)
+            ax.set_xlim(0, max(lefts) * 1.15 if max(lefts) > 0 else 1)
+            ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"${v:,.0f}"))
+            ax.set_xlabel("$ per tonne CO₂", color=muted)
+            for side in ("top", "right"):
+                ax.spines[side].set_visible(False)
+            ax.legend(loc="upper center", bbox_to_anchor=(0.45, -0.22), ncol=4, frameon=False, fontsize=8)
+        else:
+            ax.axis("off")
+            ax.text(0.5, 0.5, "Not available (yield is 0)", ha="center", color=muted, transform=ax.transAxes)
+        table(fig.add_axes([0.04, 0.06, 0.5, 0.3]), ops_df, "Plant performance (daily schedule results)",
+              {"Cycles / day": lambda v: num(v, 0), "Idle (min)": lambda v: num(v, 0)}, font=7.5)
+        table(fig.add_axes([0.6, 0.06, 0.36, 0.3]), opex_table_df, "Annual OPEX breakdown ($ per year)",
+              {col: money for col in opex_table_df.columns if col != "Cost line"})
+        pdf.savefig(fig)
+
+        # Page 3: actual plant data for the report period
+        if actual is not None:
+            fig = new_page("Actual plant data", f"{actual['period_label']} ({actual['days']} days of records), "
+                                                f"projected to one year · {info['configuration']} CAPEX")
+            m = actual["metrics"]
+            metric_df = pd.DataFrame([
+                ("Levelized cost of capture", money(m["levelized"], 2) + " / t"),
+                ("OPEX", money(m["opex_pt"], 2) + " / t"),
+                ("CAPEX", money(m["capex_pt"], 2) + " / t"),
+                ("Total annual cost", money(m["total"])),
+                ("Projected CO₂ per year", f"{num(m['annual_tonnes'], 1)} t"),
+                ("kWh per kg CO₂", num(m["kwh_per_kg"], 2)),
+                ("Cycles logged", f"{m['cycles']:,}"),
+                ("Cycles without a CO₂ reading", f"{m['no_co2']:,}"),
+            ], columns=["Metric", "Value"])
+            table(fig.add_axes([0.04, 0.5, 0.4, 0.33]), metric_df, "Annual projection from actual data", font=9)
+            ax = fig.add_axes([0.54, 0.52, 0.42, 0.28])
+            ax.set_title("Daily cost per tonne CO₂", loc="left", fontsize=11.5, fontweight="bold", color=ink, pad=10)
+            daily = actual["daily"]
+            for col, color in (("Energy ($/t)", line_colors.get("Energy", "#f47230")),
+                               ("Water ($/t)", line_colors.get("Water", "#00b894"))):
+                ax.plot(pd.to_datetime(daily["Date"]), pd.to_numeric(daily[col], errors="coerce"), marker="o",
+                        markersize=3, linewidth=1.8, color=color, label=col.replace(" ($/t)", ""))
+            ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"${v:,.0f}"))
+            ax.tick_params(axis="x", labelrotation=30, labelsize=7.5)
+            ax.grid(axis="y", color="#edf2ef")
+            for side in ("top", "right"):
+                ax.spines[side].set_visible(False)
+            ax.legend(frameon=False, fontsize=8)
+            cost_df = actual["cost_table"][["Cost line", "Annual cost ($/yr)", "$ per tonne CO2", "Share of total"]]
+            table(fig.add_axes([0.04, 0.06, 0.92, 0.34]), cost_df, "Annual cost per line (actual data)",
+                  {"Annual cost ($/yr)": money, "$ per tonne CO2": lambda v: money(v, 2),
+                   "Share of total": lambda v: "—" if v is None or np.isnan(v) else f"{v:.1%}"})
+            pdf.savefig(fig)
+
+        # Page 4: assumptions and notes
+        fig = new_page("Assumptions and notes", subtitle)
+        table(fig.add_axes([0.04, 0.3, 0.6, 0.53]), pd.DataFrame(assumptions_rows, columns=["Assumption", "Value"]),
+              "Inputs", font=8.5)
+        notes = [
+            "Pages 1-2 are modelled from the generated schedule: cycles per day x average energy and yield "
+            "per cycle from plant data, annualised at the capacity factor.",
+            "Page 3 uses the database records for the report period (up to the last complete day), "
+            "projected to a year (x 365 / days).",
+            "Fixed costs are taken at their annual amount; CAPEX is amortized straight-line with no "
+            "financing cost.",
+            "Levelized cost of capture = total annual cost / annual CO2 captured.",
+        ]
+        fig.text(0.68, 0.83, "Notes", fontsize=11.5, fontweight="bold", color=ink)
+        import textwrap
+        y = 0.79
+        for note in notes:
+            wrapped = textwrap.fill(note, 52)
+            fig.text(0.68, y, wrapped, fontsize=8.5, color=muted, va="top")
+            y -= 0.022 * (wrapped.count(chr(10)) + 1) + 0.02
+        pdf.savefig(fig)
     return buf.getvalue()
 
 
@@ -4563,7 +4797,8 @@ with tab5:
         # ---- Excel report: actual plant costs for the report period (built once the
         # configuration is picked, so it carries that configuration's CAPEX) ----
         report_cycles = _plant_cycles_df()
-        report_label = f"{REPORT_START:%d}–{REPORT_END - pd.Timedelta(days=1):%d %b}"
+        report_label = f"{REPORT_START:%d %b} to date" if REPORT_END is None else (
+            f"{REPORT_START:%d}–{REPORT_END - pd.Timedelta(days=1):%d %b}")
 
         # ---- Header: title, configuration picker, download ----
         with header_box:
@@ -4582,44 +4817,15 @@ with tab5:
                 unsafe_allow_html=True,
             )
             with st.container(key="dbtoolbar"):
-                h_mid, h_right = st.columns([3, 1.3], vertical_alignment="bottom")
+                h_mid, h_pdf, h_xls = st.columns([2.4, 1.15, 1.15], vertical_alignment="bottom")
                 with h_mid:
                     focus = st.selectbox(
                         "Configuration", available_processes, index=available_processes.index(featured),
                         key="dashboard_config",
                     )
-                with h_right:
-                    cost_workbook = None
-                    if report_cycles is not None and "start_time" in report_cycles.columns:
-                        cost_workbook = build_period_cost_report(
-                            report_cycles, _water_readings_df(), REPORT_START, REPORT_END, cost_per_kwh,
-                            cost_per_litre, misc_opex_rows,
-                            {item: capex_lookup.get(item, 0.0) for item in CAPEX_ITEMS_BY_PROCESS.get(focus, [])},
-                            amortization_years, focus,
-                        )
-                    report_help = (
-                        f"Actual plant costs {report_label}: energy, water and CO₂ from the database, "
-                        f"projected to one year, with the CAPEX of the selected configuration ({focus}) "
-                        "amortized. Levelized cost, daily, by-module and assumptions sheets."
-                    )
-                    if cost_workbook is not None:
-                        st.download_button(
-                            f"Download {report_label} report (.xlsx)",
-                            data=cost_workbook,
-                            file_name=f"nelion_actual_costs_{REPORT_START:%Y-%m-%d}_to_"
-                                      f"{REPORT_END - pd.Timedelta(days=1):%Y-%m-%d}.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            key="download_cost_breakdown_tab5",
-                            type="primary",
-                            use_container_width=True,
-                            help=report_help,
-                        )
-                    else:
-                        st.button(
-                            f"Download {report_label} report (.xlsx)", disabled=True, use_container_width=True,
-                            key="download_cost_breakdown_disabled",
-                            help="Needs the live plant cycle log, which isn't available right now.",
-                        )
+                # Filled at the end of the page, once every figure the reports use is known.
+                pdf_box = h_pdf.empty()
+                xls_box = h_xls.empty()
 
         focus_lc = levelized_cost_annual_map[focus]
         focus_opex = annual_opex_map[focus]
@@ -4965,3 +5171,78 @@ with tab5:
                         for p in available_processes
                     },
                 )
+
+        # ---- Report downloads (PDF of the dashboard + Excel breakdown), built on click ----
+        report_ready = report_cycles is not None and "start_time" in report_cycles.columns
+        report_capex = {item: capex_lookup.get(item, 0.0) for item in CAPEX_ITEMS_BY_PROCESS.get(focus, [])}
+        analysis_kwargs = {
+            "start": REPORT_START, "end": REPORT_END, "cost_per_kwh": cost_per_kwh, "cost_per_litre": cost_per_litre,
+            "misc_rows": misc_opex_rows, "capex_items": report_capex, "amortization_years": amortization_years,
+            "configuration": focus,
+        }
+        opex_year_df = pd.DataFrame(
+            {"Cost line": OPEX_LINES + ["Total OPEX"],
+             **{p: [annual_lines[p][line] for line in OPEX_LINES] + [annual_opex_map[p]] for p in available_processes}}
+        )
+        per_tonne_df = pd.DataFrame(
+            {"Cost line": COST_LINES + ["Total (levelized cost)"],
+             **{p: [per_tonne(p, annual_lines[p][line]) for line in COST_LINES] + [levelized_cost_annual_map[p]]
+                for p in available_processes}}
+        )
+        dashboard_sheets = [
+            ("Dashboard $ per tonne", per_tonne_df, "Dashboard: cost per tonne CO2 by line and configuration ($/t)"),
+            ("Dashboard annual OPEX", opex_year_df, "Dashboard: annual OPEX by line and configuration ($/yr)"),
+            ("Dashboard performance", ops_df, "Dashboard: plant performance (daily schedule results)"),
+        ]
+        report_assumptions = [
+            ("Report period", f"{REPORT_START:%d %b %Y} to " + ("the latest reading" if REPORT_END is None
+                                                                else f"{REPORT_END - pd.Timedelta(days=1):%d %b %Y}")),
+            ("Configuration", focus),
+            ("Electricity cost", f"${cost_per_kwh:.2f} per kWh"),
+            ("Water cost", f"${cost_per_m3:.2f} per m³"),
+            ("Capacity factor (dashboard)", f"{capacity_factor:.0%}"),
+            ("Boiler water (dashboard)", f"{boiler_water_l_day:,.1f} L/day"),
+            ("Cooling tower water (dashboard)", f"{cooling_tower_l_day:,.1f} L/day"),
+            ("CAPEX items", ", ".join(report_capex) or "none"),
+            ("CAPEX total", f"${sum(report_capex.values()):,.2f}"),
+            ("Amortization", f"{amortization_years:g} years"),
+        ] + [(f"{r['Item']} (per quarter)", f"${float(r['Cost per Quarter ($)'] or 0):,.2f}") for r in misc_opex_rows]
+        file_stub = f"nelion_capture_cost_{REPORT_START:%Y-%m-%d}_to_{pd.Timestamp.now():%Y-%m-%d}"
+        if report_ready:
+            pdf_box.download_button(
+                "PDF report", type="primary", use_container_width=True, key="download_report_pdf",
+                file_name=f"{file_stub}.pdf", mime="application/pdf",
+                help=f"Dashboard summary for {focus} plus actual plant data {report_label}, projected to a year.",
+                data=functools.partial(
+                    build_dashboard_pdf,
+                    {"configuration": focus, "period": report_label, "capacity": f"{capacity_factor:.0%}",
+                     "years": f"{amortization_years:g}", "generated": f"{pd.Timestamp.now():%d %b %Y %H:%M}"},
+                    [("Levelized cost of capture", f"${focus_lc:,.0f}" if focus_lc is not None else "—", "per tonne CO₂"),
+                     ("CAPEX", f"${per_tonne(focus, focus_capex):,.0f}" if focus_lc is not None else "—", "per tonne CO₂"),
+                     ("OPEX", f"${per_tonne(focus, focus_opex):,.0f}" if focus_lc is not None else "—",
+                      f"per tonne · {opex_share:.0%} of cost"),
+                     ("CO₂ captured", f"{annual_yield_tonnes_map[focus]:,.1f}", "tonnes per year"),
+                     ("Cycles", f"{comparison[focus]['Total Cycles']}", "complete cycles per day"),
+                     ("Idle time", f"{idle:,.0f}" if idle is not None else "—", "min per unit per day")],
+                    html_lib.unescape(hero_note),
+                    [(line, per_tonne(focus, annual_lines[focus][line])) for line in COST_LINES] if focus_lc is not None else [],
+                    [(line, annual_lines[focus][line]) for line in OPEX_LINES],
+                    [(p, [(line, per_tonne(p, annual_lines[p][line])) for line in COST_LINES],
+                      levelized_cost_annual_map[p]) for p in costed],
+                    ops_df, opex_year_df, report_assumptions, cost_line_colors,
+                    report_cycles, _water_readings_df(), analysis_kwargs,
+                ),
+            )
+            xls_box.download_button(
+                "Excel breakdown", use_container_width=True, key="download_report_xlsx",
+                file_name=f"{file_stub}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                help=f"Cost breakdown: actual plant data {report_label} projected to a year (levelized cost per "
+                     "line, daily, by module, assumptions) plus the dashboard figures.",
+                data=functools.partial(build_excel_report, report_cycles, _water_readings_df(), analysis_kwargs,
+                                       focus, dashboard_sheets),
+            )
+        else:
+            for box, label, key in ((pdf_box, "PDF report", "pdf_disabled"), (xls_box, "Excel breakdown", "xls_disabled")):
+                box.button(label, disabled=True, use_container_width=True, key=key,
+                           help="Needs the live plant cycle log, which isn't available right now.")
