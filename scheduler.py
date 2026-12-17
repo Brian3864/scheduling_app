@@ -294,10 +294,10 @@ def _plant_cycles_df():
         return None
 
 WATER_METERS = {"BOILER_WATER_TANK": "Boiler water", "COOLING_TOWER": "Cooling tower"}
-# The boiler/cooling-tower water default is the daily average over this window
-# (1 Nov to 28 Nov 2026; the end date is exclusive, so December is left out).
+# The boiler/cooling-tower water default is the daily average from WATER_DATA_SINCE to
+# WATER_DATA_UNTIL (exclusive); an end of None means up to the latest reading.
 WATER_DATA_SINCE = pd.Timestamp("2026-11-01")
-WATER_DATA_UNTIL = pd.Timestamp("2026-11-29")
+WATER_DATA_UNTIL = None
 
 
 @st.cache_data(ttl=300)
@@ -316,7 +316,9 @@ def _daily_water_by_meter(since=WATER_DATA_SINCE, until=WATER_DATA_UNTIL):
         df["volume_liters"] = pd.to_numeric(df["volume_liters"], errors="coerce")
         df["reading_date"] = pd.to_datetime(df["reading_date"]).dt.date
         df = df.dropna(subset=["reading_date", "volume_liters"])
-        df = df[(df["reading_date"] >= since.date()) & (df["reading_date"] < until.date())]
+        df = df[df["reading_date"] >= since.date()]
+        if until is not None:
+            df = df[df["reading_date"] < until.date()]
         if df.empty:
             return None
         avg, dates = {}, []
@@ -1990,12 +1992,12 @@ with tab3:
         MODULES_44 = list(range(1, TAB3_44_TOTAL_MODULES + 1))
         GROUP_OF_44 = {m: ("A" if m % 2 == 1 else "B") for m in MODULES_44}
         TAB3_44_MODULE_MAP = {"A": "N3N4-M1n3", "B": "N3N4-M2n4"}
-        # Only cycles/stage-duration rows logged in this window (1 Nov to 28 Nov 2026;
-        # the end date is exclusive, so December is left out) feed the 4-4 config's
+        # Only cycles/stage-duration rows logged from TAB3_44_DATA_SINCE to TAB3_44_DATA_UNTIL
+        # (exclusive; None = up to the latest record) feed the 4-4 config's
         # Duration/Energy/Yield defaults.
         TAB3_44_DATA_SINCE = pd.Timestamp("2026-11-01")
-        TAB3_44_DATA_UNTIL = pd.Timestamp("2026-11-29")
-        TAB3_44_WINDOW_LABEL = f"{TAB3_44_DATA_SINCE:%d %b %Y} to {TAB3_44_DATA_UNTIL - pd.Timedelta(days=1):%d %b %Y}"
+        TAB3_44_DATA_UNTIL = None
+        TAB3_44_WINDOW_LABEL = f"{TAB3_44_DATA_SINCE:%d %b %Y} to " + ("the latest reading" if TAB3_44_DATA_UNTIL is None else f"{TAB3_44_DATA_UNTIL - pd.Timedelta(days=1):%d %b %Y}")
         TAB3_44_YIELD_FORMULA = {"A": [("N3N4-M1n3", 1)], "B": [("N3N4-M2n4", 1)]}
         # Both groups' real physical modules now match their Duration/Energy/Yield
         # source exactly (Group A = N3N4-M1n3's own decode, Group B = N3N4-M2n4's
@@ -2046,7 +2048,7 @@ with tab3:
             f"Phase durations are seeded from each group's own real average -- Group A from "
             f"N3N4-M1n3, Group B from N3N4-M2n4 -- rows logged from {TAB3_44_WINDOW_LABEL} only."
         )
-        PHASE_DURATIONS_TAB3_44_VERSION = 6
+        PHASE_DURATIONS_TAB3_44_VERSION = 7
         get_versioned_default_table(
             "phase_durations_tab3_44", ["Phase", "Group A (min)", "Group B (min)"], PHASE_DURATIONS_TAB3_44_VERSION,
             lambda: pd.DataFrame({
@@ -2082,7 +2084,7 @@ with tab3:
             f"Only cycles from {TAB3_44_WINDOW_LABEL} are averaged. Edit per pair "
             f"if a pair's real output differs."
         )
-        ENERGY_YIELD_TAB3_44_VERSION = 7
+        ENERGY_YIELD_TAB3_44_VERSION = 8
         get_versioned_default_table(
             "energy_yield_tab3_44", ["Pair", "Energy per Cycle (kWh)", "Yield per Cycle (kg CO2)"], ENERGY_YIELD_TAB3_44_VERSION,
             lambda: pd.DataFrame({
@@ -4426,9 +4428,10 @@ with tab5:
             }
             if live_water:
                 st.caption(
-                    f"Defaults are the metered daily average from {WATER_DATA_SINCE:%d %b} to "
-                    f"{WATER_DATA_UNTIL - pd.Timedelta(days=1):%d %b %Y} "
-                    f"({live_water['first']} to {live_water['last']}). Water per cycle = "
+                    f"Defaults are the metered daily average from {WATER_DATA_SINCE:%d %b %Y} to "
+                    + ("the latest reading" if WATER_DATA_UNTIL is None
+                       else f"{WATER_DATA_UNTIL - pd.Timedelta(days=1):%d %b %Y}")
+                    + f" ({live_water['first']} to {live_water['last']}). Water per cycle = "
                     f"{water_per_day_l:,.1f} L/day ÷ cycles per day."
                 )
             else:
