@@ -295,8 +295,8 @@ def _plant_cycles_df():
 
 WATER_METERS = {"BOILER_WATER_TANK": "Boiler water", "COOLING_TOWER": "Cooling tower"}
 # The boiler/cooling-tower water default is the daily average over this window
-# (1 Oct to 28 Nov 2026; the end date is exclusive, so December is left out).
-WATER_DATA_SINCE = pd.Timestamp("2026-10-01")
+# (1 Nov to 28 Nov 2026; the end date is exclusive, so December is left out).
+WATER_DATA_SINCE = pd.Timestamp("2026-11-01")
 WATER_DATA_UNTIL = pd.Timestamp("2026-11-29")
 
 
@@ -1990,10 +1990,10 @@ with tab3:
         MODULES_44 = list(range(1, TAB3_44_TOTAL_MODULES + 1))
         GROUP_OF_44 = {m: ("A" if m % 2 == 1 else "B") for m in MODULES_44}
         TAB3_44_MODULE_MAP = {"A": "N3N4-M1n3", "B": "N3N4-M2n4"}
-        # Only cycles/stage-duration rows logged in this window (1 Oct to 28 Nov 2026;
+        # Only cycles/stage-duration rows logged in this window (1 Nov to 28 Nov 2026;
         # the end date is exclusive, so December is left out) feed the 4-4 config's
         # Duration/Energy/Yield defaults.
-        TAB3_44_DATA_SINCE = pd.Timestamp("2026-10-01")
+        TAB3_44_DATA_SINCE = pd.Timestamp("2026-11-01")
         TAB3_44_DATA_UNTIL = pd.Timestamp("2026-11-29")
         TAB3_44_WINDOW_LABEL = f"{TAB3_44_DATA_SINCE:%d %b %Y} to {TAB3_44_DATA_UNTIL - pd.Timedelta(days=1):%d %b %Y}"
         TAB3_44_YIELD_FORMULA = {"A": [("N3N4-M1n3", 1)], "B": [("N3N4-M2n4", 1)]}
@@ -2046,7 +2046,7 @@ with tab3:
             f"Phase durations are seeded from each group's own real average -- Group A from "
             f"N3N4-M1n3, Group B from N3N4-M2n4 -- rows logged from {TAB3_44_WINDOW_LABEL} only."
         )
-        PHASE_DURATIONS_TAB3_44_VERSION = 5
+        PHASE_DURATIONS_TAB3_44_VERSION = 6
         get_versioned_default_table(
             "phase_durations_tab3_44", ["Phase", "Group A (min)", "Group B (min)"], PHASE_DURATIONS_TAB3_44_VERSION,
             lambda: pd.DataFrame({
@@ -2082,7 +2082,7 @@ with tab3:
             f"Only cycles from {TAB3_44_WINDOW_LABEL} are averaged. Edit per pair "
             f"if a pair's real output differs."
         )
-        ENERGY_YIELD_TAB3_44_VERSION = 6
+        ENERGY_YIELD_TAB3_44_VERSION = 7
         get_versioned_default_table(
             "energy_yield_tab3_44", ["Pair", "Energy per Cycle (kWh)", "Yield per Cycle (kg CO2)"], ENERGY_YIELD_TAB3_44_VERSION,
             lambda: pd.DataFrame({
