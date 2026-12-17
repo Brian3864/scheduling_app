@@ -675,12 +675,13 @@ REPORT_END = pd.Timestamp("2026-11-29")  # covers 1-28 Nov 2026
 
 
 def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost_per_litre,
-                             misc_rows, capex_items, amortization_years):
+                             misc_rows, capex_items, amortization_years, configuration):
     """Excel report (bytes) of actual plant costs for [start, end): energy from the cycle log
     (eTotal, by cycle start), water from the boiler and cooling-tower meters, CO2 from BAG CO2,
     the quarterly cost lines prorated to the period (quarterly / 90 x days) and whole-plant
     CAPEX amortized and prorated (CAPEX / years / 365 x days). Sheets: Summary (headline
-    figures and every cost line as $, $ per tonne and share), Daily, By module, Assumptions."""
+    figures and every cost line as $, $ per tonne and share), Daily, By module, Assumptions.
+    `capex_items` is the CAPEX of `configuration` (the one selected on the dashboard)."""
     from io import BytesIO
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -726,7 +727,7 @@ def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost
           f"{litres:,.0f} L in {days} days x 365/{days} = {annual_litres:,.0f} L/yr x ${cost_per_litre * 1000:.2f}/m3")]
         + [(name, "OPEX", d * 365, f"${d * 90:,.2f} per quarter / 90 days x 365") for name, d in fixed_daily]
         + [("CAPEX (amortized)", "CAPEX", capex_total / amortization_years,
-            f"${capex_total:,.2f} whole-plant CAPEX / {amortization_years:g} years")]
+            f"${capex_total:,.2f} CAPEX for {configuration} / {amortization_years:g} years")]
     )
     opex = sum(v for _, kind, v, _ in lines if kind == "OPEX")
     capex = capex_total / amortization_years
@@ -757,6 +758,7 @@ def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost
         ("Projected energy per year (kWh)", round(annual_kwh, 0)),
         ("Projected water per year (L)", round(annual_litres, 0)),
         ("kWh per kg CO2", round(kwh / co2_kg, 2) if co2_kg > 0 else "n/a"),
+        ("Configuration (CAPEX basis)", configuration),
         ("Data basis", f"{period_label} ({days} days), projected x 365/{days}"),
         ("Cycles logged in basis period", int(len(cycles))),
         ("Average cycles per day", round(len(cycles) / days, 1)),
@@ -801,7 +803,9 @@ def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost
     assumptions = pd.DataFrame(
         [("Period", period_label), ("Electricity cost ($/kWh)", cost_per_kwh),
          ("Water cost ($/m3)", cost_per_litre * 1000), ("CAPEX amortization (years)", amortization_years),
-         ("CAPEX basis", "Whole plant: " + ", ".join(f"{k} (${v:,.2f})" for k, v in capex_items.items())),
+         ("Configuration", configuration),
+         ("CAPEX basis", ", ".join(f"{k} (${v:,.2f})" for k, v in capex_items.items())
+                         + f" = ${capex_total:,.2f}"),
          ("Projection", f"Energy, water and CO2 from {period_label} x 365/{days}; fixed costs at their "
                         "annual amount; CAPEX = total / amortization years"),
          ("Levelized cost of capture", "Total annual cost / projected annual CO2"),
@@ -838,7 +842,7 @@ def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         sheet = "Levelized cost (annual)"
         nxt = write(writer, sheet, headline,
-                    f"Levelized cost of capture: one-year projection from {period_label} plant data")
+                    f"Levelized cost of capture, {configuration}: one-year projection from {period_label} plant data")
         write(writer, sheet, cost_table, "Annual cost per line (CAPEX and OPEX)", startrow=nxt)
         writer.sheets[sheet].column_dimensions["A"].width = 46
         writer.sheets[sheet].column_dimensions["B"].width = 30
@@ -4544,15 +4548,9 @@ with tab5:
         )
         per_tonne = lambda p, v: (v / annual_yield_tonnes_map[p]) if annual_yield_tonnes_map[p] > 0 else None
 
-        # ---- Excel report: actual plant costs for the report period ----
+        # ---- Excel report: actual plant costs for the report period (built once the
+        # configuration is picked, so it carries that configuration's CAPEX) ----
         report_cycles = _plant_cycles_df()
-        cost_workbook = None
-        if report_cycles is not None and "start_time" in report_cycles.columns:
-            cost_workbook = build_period_cost_report(
-                report_cycles, _water_readings_df(), REPORT_START, REPORT_END, cost_per_kwh, cost_per_litre,
-                misc_opex_rows, {item: capex_lookup.get(item, 0.0) for item in FULL_PLANT_CAPEX_ITEMS},
-                amortization_years,
-            )
         report_label = f"{REPORT_START:%d}–{REPORT_END - pd.Timedelta(days=1):%d %b}"
 
         # ---- Header: title, configuration picker, download ----
@@ -4579,10 +4577,18 @@ with tab5:
                         key="dashboard_config",
                     )
                 with h_right:
+                    cost_workbook = None
+                    if report_cycles is not None and "start_time" in report_cycles.columns:
+                        cost_workbook = build_period_cost_report(
+                            report_cycles, _water_readings_df(), REPORT_START, REPORT_END, cost_per_kwh,
+                            cost_per_litre, misc_opex_rows,
+                            {item: capex_lookup.get(item, 0.0) for item in CAPEX_ITEMS_BY_PROCESS.get(focus, [])},
+                            amortization_years, focus,
+                        )
                     report_help = (
                         f"Actual plant costs {report_label}: energy, water and CO₂ from the database, "
-                        "fixed costs prorated, whole-plant CAPEX amortized. Summary, daily, by-module "
-                        "and assumptions sheets."
+                        f"projected to one year, with the CAPEX of the selected configuration ({focus}) "
+                        "amortized. Levelized cost, daily, by-module and assumptions sheets."
                     )
                     if cost_workbook is not None:
                         st.download_button(
