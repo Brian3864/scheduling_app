@@ -294,14 +294,16 @@ def _plant_cycles_df():
         return None
 
 WATER_METERS = {"BOILER_WATER_TANK": "Boiler water", "COOLING_TOWER": "Cooling tower"}
-# The boiler/cooling-tower water default is the daily average from this date onward.
-WATER_DATA_SINCE = pd.Timestamp("2026-11-01")
+# The boiler/cooling-tower water default is the daily average over this window
+# (1 Oct to 28 Nov 2026; the end date is exclusive, so December is left out).
+WATER_DATA_SINCE = pd.Timestamp("2026-10-01")
+WATER_DATA_UNTIL = pd.Timestamp("2026-11-29")
 
 
 @st.cache_data(ttl=300)
-def _daily_water_by_meter(since=WATER_DATA_SINCE):
+def _daily_water_by_meter(since=WATER_DATA_SINCE, until=WATER_DATA_UNTIL):
     """Average litres per day for each water meter (boiler water tank, cooling tower)
-    over the days with readings on or after `since`, from water_meter_readings.
+    over the days with readings in [since, until), from water_meter_readings.
     Readings on the same day are summed first. Returns {"avg": {meter: L/day},
     "first": date, "last": date}, or None if the query fails or there are no rows."""
     try:
@@ -314,7 +316,7 @@ def _daily_water_by_meter(since=WATER_DATA_SINCE):
         df["volume_liters"] = pd.to_numeric(df["volume_liters"], errors="coerce")
         df["reading_date"] = pd.to_datetime(df["reading_date"]).dt.date
         df = df.dropna(subset=["reading_date", "volume_liters"])
-        df = df[df["reading_date"] >= since.date()]
+        df = df[(df["reading_date"] >= since.date()) & (df["reading_date"] < until.date())]
         if df.empty:
             return None
         avg, dates = {}, []
@@ -381,7 +383,7 @@ def _cost_trend(ts, quantity, rate, end, span, freq):
     return trend, previous
 
 
-def _module_average(plant_cycles_df, module, since=None):
+def _module_average(plant_cycles_df, module, since=None, until=None):
     """(avg eTotal kWh, avg BAG CO2 kg) for one Module value's rows, or (0.0, 0.0)
     if there are none (or the log failed to load). Yield is sourced from BAG CO2
     (kg) — the actual captured/bagged CO2 — not DES CO2 (kg), which is a
@@ -395,6 +397,8 @@ def _module_average(plant_cycles_df, module, since=None):
     subset = plant_cycles_df[plant_cycles_df["Module"] == module]
     if since is not None:
         subset = subset[pd.to_datetime(subset["start_time"]) >= since]
+    if until is not None:  # end of the window, exclusive
+        subset = subset[pd.to_datetime(subset["start_time"]) < until]
     if len(subset) == 0:
         return 0.0, 0.0
     energy_vals = subset["eTotal kWh"]
@@ -476,7 +480,7 @@ def physical_pairing_table(pairs, physical_modules_map):
         rows.append(row)
     return pd.DataFrame(rows)
 
-def load_plant_cycle_defaults_weighted(pairs, energy_module_map, yield_formula_map, since=None):
+def load_plant_cycle_defaults_weighted(pairs, energy_module_map, yield_formula_map, since=None, until=None):
     """Return {pair: (avg eTotal kWh, avg BAG CO2 kg)}. Energy per Cycle normally
     comes from each pair's single matching Module (energy_module_map), but a
     pair's value can also be a weighted list like [("N3-M2n4", 1), ("N4-M2n4", 1)]
@@ -485,21 +489,21 @@ def load_plant_cycle_defaults_weighted(pairs, energy_module_map, yield_formula_m
     Yield per Cycle always comes from a weighted sum of one or more Module
     averages (yield_formula_map, e.g. {"Group A": [("N1N2N3-M1n3", 1),
     ("N3-M2n4", 1)]}). A pair missing from either mapping gets 0.0 for that value.
-    `since` is passed straight through to _module_average -- see its docstring."""
+    `since`/`until` are passed straight through to _module_average -- see its docstring."""
     plant_cycles_df = _plant_cycles_df()
     defaults = {}
     for pair in pairs:
         energy_source = energy_module_map.get(pair)
         if isinstance(energy_source, str) or energy_source is None:
-            energy, _ = _module_average(plant_cycles_df, energy_source, since=since)
+            energy, _ = _module_average(plant_cycles_df, energy_source, since=since, until=until)
         else:
             energy = sum(
-                weight * _module_average(plant_cycles_df, module, since=since)[0]
+                weight * _module_average(plant_cycles_df, module, since=since, until=until)[0]
                 for module, weight in energy_source
             )
         yield_total = 0.0
         for module, weight in yield_formula_map.get(pair, []):
-            _, co2 = _module_average(plant_cycles_df, module, since=since)
+            _, co2 = _module_average(plant_cycles_df, module, since=since, until=until)
             yield_total += weight * co2
         defaults[pair] = (round(energy, 2), round(yield_total, 2))
     return defaults
@@ -568,7 +572,7 @@ def _stage_timestamps_df():
 
 # The log has no Repressurization column at all, so that phase always keeps
 # whatever value is already in the table (originally defaulted to 5 minutes).
-def _phase_averages_for_module(stage_df, module, since=None):
+def _phase_averages_for_module(stage_df, module, since=None, until=None):
     """{phase: avg minutes} for one Module's rows, or {} if there are none.
     A row whose phase total is missing (NaN) or exactly 0 is excluded from
     that phase's average rather than counted as a real 0-minute cycle; a
@@ -578,6 +582,8 @@ def _phase_averages_for_module(stage_df, module, since=None):
     subset = stage_df[stage_df["Module"] == module] if module else stage_df.iloc[0:0]
     if since is not None:
         subset = subset[pd.to_datetime(subset["start_time"]) >= since]
+    if until is not None:  # end of the window, exclusive
+        subset = subset[pd.to_datetime(subset["start_time"]) < until]
     if len(subset) == 0:
         return {}
     result = {}
@@ -588,7 +594,7 @@ def _phase_averages_for_module(stage_df, module, since=None):
             result[phase] = float(totals.mean())
     return result
 
-def load_stage_duration_defaults_by_pair(pairs, pair_module_map=None, since=None):
+def load_stage_duration_defaults_by_pair(pairs, pair_module_map=None, since=None, until=None):
     """Return {pair: {phase: avg minutes}} for the 6 phases in STAGE_PHASE_COLUMNS,
     sourced from each pair's matching Module rows (pair_module_map, default
     PAIR_PLANT_MODULE) in the live stage-duration data. A pair with a missing
@@ -608,7 +614,7 @@ def load_stage_duration_defaults_by_pair(pairs, pair_module_map=None, since=None
     for pair in pairs:
         source = pair_module_map.get(pair)
         if isinstance(source, str) or source is None:
-            phase_avgs = _phase_averages_for_module(stage_df, source, since=since)
+            phase_avgs = _phase_averages_for_module(stage_df, source, since=since, until=until)
             defaults[pair] = {phase: round(v, 1) for phase, v in phase_avgs.items()}
             continue
         # Weighted average across multiple real modules.
@@ -616,7 +622,7 @@ def load_stage_duration_defaults_by_pair(pairs, pair_module_map=None, since=None
         combined = {}
         missing_any = False
         for module, weight in source:
-            phase_avgs = _phase_averages_for_module(stage_df, module, since=since)
+            phase_avgs = _phase_averages_for_module(stage_df, module, since=since, until=until)
             if not phase_avgs:
                 missing_any = True
                 break
@@ -1984,10 +1990,12 @@ with tab3:
         MODULES_44 = list(range(1, TAB3_44_TOTAL_MODULES + 1))
         GROUP_OF_44 = {m: ("A" if m % 2 == 1 else "B") for m in MODULES_44}
         TAB3_44_MODULE_MAP = {"A": "N3N4-M1n3", "B": "N3N4-M2n4"}
-        # Only cycles/stage-duration rows logged on or after this date feed the 4-4
-        # config's Duration/Energy/Yield defaults, to reflect a process change made
-        # on the plant around then rather than being diluted by older behavior.
-        TAB3_44_DATA_SINCE = pd.Timestamp("2026-11-01")
+        # Only cycles/stage-duration rows logged in this window (1 Oct to 28 Nov 2026;
+        # the end date is exclusive, so December is left out) feed the 4-4 config's
+        # Duration/Energy/Yield defaults.
+        TAB3_44_DATA_SINCE = pd.Timestamp("2026-10-01")
+        TAB3_44_DATA_UNTIL = pd.Timestamp("2026-11-29")
+        TAB3_44_WINDOW_LABEL = f"{TAB3_44_DATA_SINCE:%d %b %Y} to {TAB3_44_DATA_UNTIL - pd.Timedelta(days=1):%d %b %Y}"
         TAB3_44_YIELD_FORMULA = {"A": [("N3N4-M1n3", 1)], "B": [("N3N4-M2n4", 1)]}
         # Both groups' real physical modules now match their Duration/Energy/Yield
         # source exactly (Group A = N3N4-M1n3's own decode, Group B = N3N4-M2n4's
@@ -2032,14 +2040,13 @@ with tab3:
             )
 
         default_phase_durations_44 = load_stage_duration_defaults_by_pair(
-            ["A", "B"], TAB3_44_MODULE_MAP, since=TAB3_44_DATA_SINCE,
+            ["A", "B"], TAB3_44_MODULE_MAP, since=TAB3_44_DATA_SINCE, until=TAB3_44_DATA_UNTIL,
         )
         st.caption(
             f"Phase durations are seeded from each group's own real average -- Group A from "
-            f"N3N4-M1n3, Group B from N3N4-M2n4 -- rows logged on or after "
-            f"{TAB3_44_DATA_SINCE.date()} only."
+            f"N3N4-M1n3, Group B from N3N4-M2n4 -- rows logged from {TAB3_44_WINDOW_LABEL} only."
         )
-        PHASE_DURATIONS_TAB3_44_VERSION = 4
+        PHASE_DURATIONS_TAB3_44_VERSION = 5
         get_versioned_default_table(
             "phase_durations_tab3_44", ["Phase", "Group A (min)", "Group B (min)"], PHASE_DURATIONS_TAB3_44_VERSION,
             lambda: pd.DataFrame({
@@ -2067,14 +2074,15 @@ with tab3:
 
         default_energy_yield_44 = load_plant_cycle_defaults_weighted(
             ["A", "B"], TAB3_44_MODULE_MAP, TAB3_44_YIELD_FORMULA, since=TAB3_44_DATA_SINCE,
+            until=TAB3_44_DATA_UNTIL,
         )
         st.caption(
             f"Both Energy and Yield now come from each group's own exact real average -- "
             f"Group A from N3N4-M1n3, Group B from N3N4-M2n4: {default_energy_yield_44}. "
-            f"Only cycles on or after {TAB3_44_DATA_SINCE.date()} are averaged. Edit per pair "
+            f"Only cycles from {TAB3_44_WINDOW_LABEL} are averaged. Edit per pair "
             f"if a pair's real output differs."
         )
-        ENERGY_YIELD_TAB3_44_VERSION = 5
+        ENERGY_YIELD_TAB3_44_VERSION = 6
         get_versioned_default_table(
             "energy_yield_tab3_44", ["Pair", "Energy per Cycle (kWh)", "Yield per Cycle (kg CO2)"], ENERGY_YIELD_TAB3_44_VERSION,
             lambda: pd.DataFrame({
@@ -4418,7 +4426,8 @@ with tab5:
             }
             if live_water:
                 st.caption(
-                    f"Defaults are the metered daily average since {WATER_DATA_SINCE:%d %b %Y} "
+                    f"Defaults are the metered daily average from {WATER_DATA_SINCE:%d %b} to "
+                    f"{WATER_DATA_UNTIL - pd.Timedelta(days=1):%d %b %Y} "
                     f"({live_water['first']} to {live_water['last']}). Water per cycle = "
                     f"{water_per_day_l:,.1f} L/day ÷ cycles per day."
                 )
