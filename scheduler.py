@@ -669,90 +669,155 @@ def get_versioned_default_table(state_key, expected_columns, version, build_fn):
         st.session_state[state_key] = table.astype({c: float for c in minute_cols})
     return st.session_state[state_key]
 
-def build_cost_breakdown_workbook(processes, yield_tonnes, capex_annual, energy_annual,
-                                  water_annual, misc_rows, assumptions, extra_sheets=()):
-    """Excel workbook (bytes) of each process's annual CAPEX and OPEX, as $/tonne CO2,
-    % contribution and annual $, with OPEX split into Energy, Water and the quarterly
-    line items (annualised as quarterly / 90 days x 365)."""
+# The downloadable report analyses actual plant costs over this period (end exclusive).
+REPORT_START = pd.Timestamp("2026-11-01")
+REPORT_END = pd.Timestamp("2026-11-29")  # covers 1-28 Nov 2026
+
+
+def build_period_cost_report(cycles_df, water_df, start, end, cost_per_kwh, cost_per_litre,
+                             misc_rows, capex_items, amortization_years):
+    """Excel report (bytes) of actual plant costs for [start, end): energy from the cycle log
+    (eTotal, by cycle start), water from the boiler and cooling-tower meters, CO2 from BAG CO2,
+    the quarterly cost lines prorated to the period (quarterly / 90 x days) and whole-plant
+    CAPEX amortized and prorated (CAPEX / years / 365 x days). Sheets: Summary (headline
+    figures and every cost line as $, $ per tonne and share), Daily, By module, Assumptions."""
     from io import BytesIO
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
+    days = (end - start).days
+    last_day = end - pd.Timedelta(days=1)
+    period_label = f"{start:%d %b %Y} to {last_day:%d %b %Y}"
+
+    ts = pd.to_datetime(cycles_df["start_time"], errors="coerce")
+    cycles = cycles_df[(ts >= start) & (ts < end)].copy()
+    cycles["Date"] = pd.to_datetime(cycles["start_time"]).dt.normalize()
+    cycles["kWh"] = pd.to_numeric(cycles["eTotal kWh"], errors="coerce").fillna(0.0)
+    cycles["CO2kg"] = pd.to_numeric(cycles["BAG CO2 (kg)"], errors="coerce").fillna(0.0)
+    if water_df is not None and not water_df.empty:
+        water = water_df[(water_df["ts"] >= start) & (water_df["ts"] < end)].copy()
+    else:
+        water = pd.DataFrame(columns=["ts", "meter", "litres"])
+    water["Date"] = pd.to_datetime(water["ts"]).dt.normalize()
+    water["litres"] = pd.to_numeric(water["litres"], errors="coerce").fillna(0.0)
+
+    kwh = float(cycles["kWh"].sum())
+    co2_kg = float(cycles["CO2kg"].sum())
+    tonnes = co2_kg / 1000
+    litres = float(water["litres"].sum())
     misc_labels = {"WW Disposable": "WW Disposal"}
-    misc_annual = [
-        (misc_labels.get(r["Item"], r["Item"]), float(r["Cost per Quarter ($)"] or 0) / 90 * 365)
+    fixed_daily = [
+        (misc_labels.get(str(r["Item"]), str(r["Item"])), float(r["Cost per Quarter ($)"] or 0) / 90)
         for r in misc_rows
     ]
-    opex_items = ["Energy", "Water"] + [name for name, _ in misc_annual]
+    capex_total = float(sum(capex_items.values()))
+    capex_daily = capex_total / amortization_years / 365
 
-    def annual_lines(proc):
-        lines = {"CAPEX (amortized)": capex_annual[proc], "Energy": energy_annual[proc],
-                 "Water": water_annual[proc]}
-        lines.update(dict(misc_annual))
-        return lines
+    per_t = lambda v: (v / tonnes) if tonnes > 0 else None
+    lines = ([("Energy", "OPEX", kwh * cost_per_kwh), ("Water", "OPEX", litres * cost_per_litre)]
+             + [(name, "OPEX", d * days) for name, d in fixed_daily]
+             + [("CAPEX (amortized)", "CAPEX", capex_daily * days)])
+    opex = sum(v for _, kind, v in lines if kind == "OPEX")
+    capex = capex_daily * days
+    total = opex + capex
+    cost_table = pd.DataFrame(
+        [{"Cost line": name, "Type": kind, "Cost for period ($)": v, "$ per tonne CO2": per_t(v),
+          "Share of total": (v / total) if total > 0 else None} for name, kind, v in lines]
+        + [{"Cost line": "Total OPEX", "Type": "OPEX", "Cost for period ($)": opex,
+            "$ per tonne CO2": per_t(opex), "Share of total": (opex / total) if total > 0 else None},
+           {"Cost line": "Total CAPEX", "Type": "CAPEX", "Cost for period ($)": capex,
+            "$ per tonne CO2": per_t(capex), "Share of total": (capex / total) if total > 0 else None},
+           {"Cost line": "Total (levelized cost)", "Type": "", "Cost for period ($)": total,
+            "$ per tonne CO2": per_t(total), "Share of total": 1.0 if total > 0 else None}]
+    )
+    no_co2 = int((cycles["CO2kg"] <= 0).sum())
+    headline = pd.DataFrame([
+        ("Period", period_label),
+        ("Days", days),
+        ("Cycles logged", int(len(cycles))),
+        ("Cycles without a CO2 reading", no_co2),
+        ("CO2 captured (t)", round(tonnes, 3)),
+        ("Energy used (kWh)", round(kwh, 1)),
+        ("kWh per kg CO2", round(kwh / co2_kg, 2) if co2_kg > 0 else "n/a"),
+        ("Water used, boiler (L)", round(float(water.loc[water["meter"] == "BOILER_WATER_TANK", "litres"].sum()), 0)),
+        ("Water used, cooling tower (L)", round(float(water.loc[water["meter"] == "COOLING_TOWER", "litres"].sum()), 0)),
+        ("Levelized cost ($ per tonne CO2)", round(per_t(total), 2) if tonnes > 0 else "n/a"),
+        ("OPEX ($ per tonne CO2)", round(per_t(opex), 2) if tonnes > 0 else "n/a"),
+        ("CAPEX ($ per tonne CO2)", round(per_t(capex), 2) if tonnes > 0 else "n/a"),
+    ], columns=["Metric", "Value"])
 
-    summary, per_tonne, share, annual = [], [], [], []
-    for proc in processes:
-        t = yield_tonnes[proc]
-        lines = annual_lines(proc)
-        capex = lines["CAPEX (amortized)"]
-        opex = sum(lines[i] for i in opex_items)
-        total = capex + opex
-        per_t = lambda v: (v / t) if t > 0 else None
-        pct = lambda v: (v / total) if total > 0 else None
-        summary.append({
-            "Process": proc, "Annual Yield (t CO2)": t,
-            "CAPEX ($/t)": per_t(capex), "OPEX ($/t)": per_t(opex),
-            "Levelized Cost ($/t)": per_t(total),
-            "CAPEX share": pct(capex), "OPEX share": pct(opex),
-        })
-        per_tonne.append({"Process": proc, "Annual Yield (t CO2)": t,
-                          **{f"{k} ($/t)": per_t(v) for k, v in lines.items()},
-                          "Total OPEX ($/t)": per_t(opex), "Total ($/t)": per_t(total)})
-        share.append({"Process": proc, **{k: pct(v) for k, v in lines.items()},
-                      "Total OPEX": pct(opex), "Total CAPEX": pct(capex)})
-        annual.append({"Process": proc, **{f"{k} ($)": v for k, v in lines.items()},
-                       "Total OPEX ($)": opex, "Total ($)": total})
+    dates = pd.date_range(start, last_day, freq="D")
+    by_day = cycles.groupby("Date").agg(Cycles=("kWh", "size"), Energy_kWh=("kWh", "sum"), CO2_kg=("CO2kg", "sum"))
+    water_day = water.groupby("Date")["litres"].sum()
+    daily = pd.DataFrame(index=dates)
+    daily["Cycles"] = by_day["Cycles"].reindex(dates, fill_value=0).astype(int)
+    daily["CO2 captured (kg)"] = by_day["CO2_kg"].reindex(dates, fill_value=0.0)
+    daily["Energy (kWh)"] = by_day["Energy_kWh"].reindex(dates, fill_value=0.0)
+    daily["Water (L)"] = water_day.reindex(dates, fill_value=0.0)
+    daily["Energy cost ($)"] = daily["Energy (kWh)"] * cost_per_kwh
+    daily["Water cost ($)"] = daily["Water (L)"] * cost_per_litre
+    daily["Fixed OPEX ($)"] = sum(d for _, d in fixed_daily)
+    daily["CAPEX ($)"] = capex_daily
+    daily["Total cost ($)"] = daily[["Energy cost ($)", "Water cost ($)", "Fixed OPEX ($)", "CAPEX ($)"]].sum(axis=1)
+    tonnes_day = daily["CO2 captured (kg)"] / 1000
+    for col, label in [("Energy cost ($)", "Energy ($/t)"), ("Water cost ($)", "Water ($/t)"),
+                       ("Total cost ($)", "Total ($/t)")]:
+        daily[label] = [(c / t) if t > 0 else None for c, t in zip(daily[col], tonnes_day)]
+    daily = daily.reset_index(names="Date")
+    daily["Date"] = daily["Date"].dt.date
 
-    sheets = [
-        ("Summary", pd.DataFrame(summary),
-         "CAPEX vs OPEX per tonne of CO2 captured (annual projection)"),
-        ("Cost per tonne", pd.DataFrame(per_tonne),
-         "Contribution of each cost line, $/tonne CO2 (annual cost / annual yield)"),
-        ("Contribution %", pd.DataFrame(share),
-         "Share of each cost line in the levelized cost"),
-        ("Annual cost", pd.DataFrame(annual), "Annual cost of each line, $ per year"),
-        *extra_sheets,
-        ("Assumptions", pd.DataFrame(assumptions, columns=["Assumption", "Value"]),
-         "Inputs used for this export"),
-    ]
-    header_fill = PatternFill("solid", fgColor="1F6F4A")
+    by_module = (
+        cycles.groupby("Module").agg(Cycles=("kWh", "size"), Energy=("kWh", "sum"), CO2=("CO2kg", "sum"))
+        .reset_index().rename(columns={"Energy": "Energy (kWh)", "CO2": "CO2 captured (kg)"})
+    )
+    by_module["kWh per kg CO2"] = [(e / c) if c > 0 else None for e, c in zip(by_module["Energy (kWh)"], by_module["CO2 captured (kg)"])]
+    by_module["Energy cost ($)"] = by_module["Energy (kWh)"] * cost_per_kwh
+    by_module["Energy ($/t)"] = [(e / (c / 1000)) if c > 0 else None
+                                for e, c in zip(by_module["Energy cost ($)"], by_module["CO2 captured (kg)"])]
+
+    assumptions = pd.DataFrame(
+        [("Period", period_label), ("Electricity cost ($/kWh)", cost_per_kwh),
+         ("Water cost ($/m3)", cost_per_litre * 1000), ("CAPEX amortization (years)", amortization_years),
+         ("CAPEX basis", "Whole plant: " + ", ".join(f"{k} (${v:,.2f})" for k, v in capex_items.items())),
+         ("CAPEX for period", "Total CAPEX / years / 365 x days"),
+         ("Fixed OPEX for period", "Quarterly cost / 90 x days")]
+        + [(f"{name} per quarter ($)", round(d * 90, 2)) for name, d in fixed_daily]
+        + [("Energy and CO2", "Summed by each cycle's start time (eTotal kWh, BAG CO2 kg), all modules"),
+           ("Water", "Boiler water tank + cooling tower meter readings in the period")],
+        columns=["Assumption", "Value"],
+    )
+
+    header_fill = PatternFill("solid", fgColor="0B3D2E")
+
+    def write(writer, sheet, df, title, startrow=0):
+        df.to_excel(writer, sheet_name=sheet, index=False, startrow=startrow + 2)
+        ws = writer.sheets[sheet]
+        ws.cell(row=startrow + 1, column=1, value=title).font = Font(bold=True, size=13)
+        for cell in ws[startrow + 3]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = header_fill
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        for col_idx, col in enumerate(df.columns, start=1):
+            letter = get_column_letter(col_idx)
+            ws.column_dimensions[letter].width = max(ws.column_dimensions[letter].width or 0,
+                                                     max(14, min(40, len(str(col)) + 4)))
+            fmt = ("0.0%" if "Share" in col else '"$"#,##0.00' if "$" in col
+                   else "#,##0.0" if any(u in col for u in ("(kg)", "(kWh)", "(L)", "per kg")) else None)
+            if fmt:
+                for row in ws.iter_rows(min_row=startrow + 4, max_row=startrow + 3 + len(df),
+                                        min_col=col_idx, max_col=col_idx):
+                    row[0].number_format = fmt
+        return startrow + len(df) + 5
+
     buf = BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        for name, df, title in sheets:
-            df.to_excel(writer, sheet_name=name, index=False, startrow=2)
-            ws = writer.sheets[name]
-            ws["A1"] = title
-            ws["A1"].font = Font(bold=True, size=13)
-            for cell in ws[3]:
-                cell.font = Font(bold=True, color="FFFFFF")
-                cell.fill = header_fill
-                cell.alignment = Alignment(wrap_text=True, vertical="center")
-            for col_idx, col in enumerate(df.columns, start=1):
-                letter = get_column_letter(col_idx)
-                ws.column_dimensions[letter].width = max(14, min(32, len(str(col)) + 4))
-                if "share" in col or name == "Contribution %" and col != "Process":
-                    fmt = "0.0%"
-                elif "(t CO2)" in col:
-                    fmt = "#,##0.0"
-                elif "$" in col:
-                    fmt = '"$"#,##0.00'
-                else:
-                    fmt = None
-                if fmt:
-                    for row in ws.iter_rows(min_row=4, min_col=col_idx, max_col=col_idx):
-                        row[0].number_format = fmt
-            ws.freeze_panes = "B4"
+        nxt = write(writer, "Summary", headline, f"Nelion actual plant costs: {period_label}")
+        write(writer, "Summary", cost_table, "Cost per line (CAPEX and OPEX)", startrow=nxt)
+        writer.sheets["Summary"].column_dimensions["A"].width = 34
+        writer.sheets["Summary"].column_dimensions["B"].width = 26
+        write(writer, "Daily", daily, f"Daily costs and $ per tonne CO2: {period_label}")
+        write(writer, "By module", by_module, f"Energy and CO2 by module group: {period_label}")
+        write(writer, "Assumptions", assumptions, "Inputs used for this report")
     return buf.getvalue()
 
 
@@ -4451,27 +4516,16 @@ with tab5:
         )
         per_tonne = lambda p, v: (v / annual_yield_tonnes_map[p]) if annual_yield_tonnes_map[p] > 0 else None
 
-        # ---- Excel report ----
-        cost_workbook = build_cost_breakdown_workbook(
-            available_processes, annual_yield_tonnes_map, annual_capex_map,
-            annual_energy_opex_map, annual_water_opex_map, misc_opex_rows,
-            [
-                ("Electricity cost ($/kWh)", cost_per_kwh),
-                ("Water cost ($/m3)", cost_per_m3),
-                ("Boiler water (L/day)", boiler_water_l_day),
-                ("Cooling tower water (L/day)", cooling_tower_l_day),
-                ("Water per cycle", "(Boiler + cooling tower L/day) / cycles per day"),
-                ("Capacity factor", capacity_factor),
-                ("CAPEX amortization (years)", amortization_years),
-                ("Other OPEX annualisation", "Quarterly cost / 90 days x 365"),
-            ] + [
-                (f"Water per cycle for {p} (L)", round(water_per_cycle_map[p], 1))
-                for p in available_processes
-            ] + [
-                (f"CAPEX lines for {p}", ", ".join(CAPEX_ITEMS_BY_PROCESS.get(p, [])) or "none")
-                for p in available_processes
-            ],
-        )
+        # ---- Excel report: actual plant costs for the report period ----
+        report_cycles = _plant_cycles_df()
+        cost_workbook = None
+        if report_cycles is not None and "start_time" in report_cycles.columns:
+            cost_workbook = build_period_cost_report(
+                report_cycles, _water_readings_df(), REPORT_START, REPORT_END, cost_per_kwh, cost_per_litre,
+                misc_opex_rows, {item: capex_lookup.get(item, 0.0) for item in FULL_PLANT_CAPEX_ITEMS},
+                amortization_years,
+            )
+        report_label = f"{REPORT_START:%d}–{REPORT_END - pd.Timedelta(days=1):%d %b}"
 
         # ---- Header: title, configuration picker, download ----
         with header_box:
@@ -4497,17 +4551,29 @@ with tab5:
                         key="dashboard_config",
                     )
                 with h_right:
-                    st.download_button(
-                        "Download report (.xlsx)",
-                        data=cost_workbook,
-                        file_name="capex_opex_breakdown_per_tonne.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        key="download_cost_breakdown_tab5",
-                        type="primary",
-                        use_container_width=True,
-                        help="Summary, $/tonne and % contribution of every cost line, annual costs and "
-                             "the assumptions used.",
+                    report_help = (
+                        f"Actual plant costs {report_label}: energy, water and CO₂ from the database, "
+                        "fixed costs prorated, whole-plant CAPEX amortized. Summary, daily, by-module "
+                        "and assumptions sheets."
                     )
+                    if cost_workbook is not None:
+                        st.download_button(
+                            f"Download {report_label} report (.xlsx)",
+                            data=cost_workbook,
+                            file_name=f"nelion_actual_costs_{REPORT_START:%Y-%m-%d}_to_"
+                                      f"{REPORT_END - pd.Timedelta(days=1):%Y-%m-%d}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key="download_cost_breakdown_tab5",
+                            type="primary",
+                            use_container_width=True,
+                            help=report_help,
+                        )
+                    else:
+                        st.button(
+                            f"Download {report_label} report (.xlsx)", disabled=True, use_container_width=True,
+                            key="download_cost_breakdown_disabled",
+                            help="Needs the live plant cycle log, which isn't available right now.",
+                        )
 
         focus_lc = levelized_cost_annual_map[focus]
         focus_opex = annual_opex_map[focus]
