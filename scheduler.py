@@ -4688,9 +4688,9 @@ with tab5:
 
         # ---- Live OPEX trend: actual energy and water use from the plant data ----
         TREND_WINDOWS = {
-            "Last 6 hours": (pd.Timedelta(hours=6), "30min", "%H:%M"),
             "Last 24 hours": (pd.Timedelta(hours=24), "1h", "%H:%M"),
-            "Last 7 days": (pd.Timedelta(days=7), "6h", "%d %b"),
+            "Last week": (pd.Timedelta(days=7), "6h", "%d %b"),
+            "Last month": (pd.Timedelta(days=30), "1D", "%d %b"),
         }
         with trend_box:
             with st.container(border=True, key="dbpanel_trend"):
@@ -4814,7 +4814,7 @@ with tab5:
                             water_cost, water_prev, cost_per_litre, water_end, water_span, water_freq,
                         )
                         _trend_metric(
-                            "Water · " + ("last 7 days" if daily_only and span < pd.Timedelta(days=7)
+                            "Water · " + ("last week" if daily_only and span < pd.Timedelta(days=7)
                                           else trend_period.lower()),
                             water_pt, water_prev_pt,
                             f"{_usd(water_trend['Cost'].sum())} for {water_trend['Quantity'].sum():,.0f} L "
