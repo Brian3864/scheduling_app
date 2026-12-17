@@ -4787,7 +4787,7 @@ with tab5:
                 ])
                 st.dataframe(ops_df, use_container_width=True, hide_index=True)
 
-        # ---- Live OPEX trend: actual energy and water use from the plant data ----
+        # ---- Live OPEX trend: energy + water + maintenance over time, and every OPEX line compared ----
         TREND_WINDOWS = {
             "Last 24 hours": (pd.Timedelta(hours=24), "1h", "%H:%M"),
             "Last week": (pd.Timedelta(days=7), "6h", "%d %b"),
@@ -4797,20 +4797,13 @@ with tab5:
             with st.container(border=True, key="dbpanel_trend"):
                 tr_left, tr_right = st.columns([3, 2], vertical_alignment="center")
                 with tr_left:
-                    st.markdown("##### Live OPEX trend · energy and water per tonne CO₂")
+                    st.markdown("##### Live OPEX trend · \\$ per tonne CO₂")
                 with tr_right:
                     trend_period = st.segmented_control(
                         "Period", list(TREND_WINDOWS), default="Last 24 hours",
                         key="trend_period_tab5", label_visibility="collapsed",
                     ) or "Last 24 hours"
-                st.caption(
-                    f"Actual plant data at the current tariffs ({_usd(cost_per_kwh, 2)}/kWh, "
-                    f"{_usd(cost_per_m3, 2)}/m³), up to the latest reading. Each point is that period's "
-                    "cost ÷ the CO₂ captured in it (BAG CO₂), so it reads like the \\$/tonne figures above. "
-                    "Energy and CO₂ are counted at each cycle's start time."
-                )
                 span, freq, time_fmt = TREND_WINDOWS[trend_period]
-                energy_col, water_col = st.columns(2, gap="medium")
 
                 # CO2 captured per cycle (BAG CO2) turns each period's cost into $ per tonne.
                 cycles_log = _plant_cycles_df()
@@ -4821,112 +4814,160 @@ with tab5:
                     cycle_ts = all_ts[valid]
                     cycle_kwh = cycles_log["eTotal kWh"].fillna(0.0)[valid]
                     cycle_co2 = cycles_log["BAG CO2 (kg)"].fillna(0.0)[valid]
+                water_log = _water_readings_df()
+                has_water = water_log is not None and not water_log.empty
 
-                def _per_tonne_trend(cost_trend, previous_qty, rate, end, trend_span, trend_freq):
-                    """Add CO2 captured and $ per tonne to each bucket; also return the $/t for the
-                    whole period and for the previous period (None when it can't be compared)."""
-                    co2_trend, previous_co2 = _cost_trend(cycle_ts, cycle_co2, 1.0, end, trend_span, trend_freq)
-                    out = cost_trend.copy()
-                    out["CO2kg"] = co2_trend["Quantity"].to_numpy()
-                    out["PerTonne"] = [
-                        (cost / (kg / 1000)) if kg > 0 else None for cost, kg in zip(out["Cost"], out["CO2kg"])
-                    ]
-                    tonnes = out["CO2kg"].sum() / 1000
-                    period = (out["Cost"].sum() / tonnes) if tonnes > 0 else None
-                    previous = None
-                    if previous_qty is not None and previous_co2:
-                        previous = previous_qty * rate / (previous_co2 / 1000)
-                    return out, period, previous
+                if cycle_ts is None or cycle_ts.empty:
+                    st.info("The OPEX trend needs the plant cycle log (energy and CO₂ captured), "
+                            "which isn't available right now.")
+                else:
+                    # One shared window for every line. Water meters that record daily totals
+                    # set the step to one day (at least a week), ending on the last complete day.
+                    t_span, t_freq, t_fmt = span, freq, time_fmt
+                    t_end = cycle_ts.max()
+                    daily_only = has_water and bool((water_log["ts"] == water_log["ts"].dt.normalize()).all())
+                    if daily_only:
+                        t_span, t_freq, t_fmt = max(span, pd.Timedelta(days=7)), "1D", "%d %b"
+                        water_last = water_log["ts"].max()
+                        t_end = min(t_end.normalize(), water_last)
+                        if cycle_ts.max() < t_end + pd.Timedelta(hours=23):
+                            # That day's CO2 is still coming in while its water is a full-day total.
+                            t_end = t_end - pd.Timedelta(days=1)
+                    step_days = pd.Timedelta(t_freq) / pd.Timedelta(days=1)
 
-                def _trend_chart(trend, color, quantity_title, quantity_fmt, x_fmt):
-                    fill = alt.Chart(trend).mark_area(
-                        opacity=0.35,
-                        color=alt.Gradient(
-                            gradient="linear", x1=1, x2=1, y1=1, y2=0,
-                            stops=[alt.GradientStop(color="#ffffff", offset=0),
-                                   alt.GradientStop(color=color, offset=1)],
-                        ),
-                    ).encode(
-                        x=alt.X("Time:T", title=None, axis=alt.Axis(format=x_fmt, labelAngle=0)),
-                        y=alt.Y("PerTonne:Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f")),
+                    energy_t, energy_prev = _cost_trend(cycle_ts, cycle_kwh, cost_per_kwh, t_end, t_span, t_freq)
+                    co2_t, co2_prev = _cost_trend(cycle_ts, cycle_co2, 1.0, t_end, t_span, t_freq)
+                    if has_water:
+                        water_t, water_prev = _cost_trend(
+                            water_log["ts"], water_log["litres"], cost_per_litre, t_end, t_span, t_freq,
+                        )
+                    else:
+                        water_t, water_prev = energy_t.assign(Quantity=0.0, Cost=0.0), 0.0
+                    fixed_per_day = {str(r["Item"]): float(r["Cost per Quarter ($)"] or 0) / 90 for r in misc_opex_rows}
+                    maint_per_day = fixed_per_day.get("Maintenance", 0.0)
+
+                    buckets = energy_t["Time"]
+                    co2_kg = co2_t["Quantity"].to_numpy()
+                    bucket_costs = {
+                        "Energy": energy_t["Cost"].to_numpy(),
+                        "Water": water_t["Cost"].to_numpy(),
+                        "Maintenance": [maint_per_day * step_days] * len(buckets),
+                    }
+                    combined_rows = []
+                    for i, when in enumerate(buckets):
+                        tonnes = co2_kg[i] / 1000
+                        for line, costs in bucket_costs.items():
+                            combined_rows.append({
+                                "Time": when, "Cost line": line, "Cost": float(costs[i]), "CO2kg": float(co2_kg[i]),
+                                "PerTonne": (float(costs[i]) / tonnes) if tonnes > 0 else None,
+                            })
+                    combined = pd.DataFrame(combined_rows)
+                    label_fmt = t_fmt if t_freq in ("1h", "1D") else "%d %b %H:%M"
+                    combined["Period"] = combined["Time"].dt.strftime(label_fmt)
+                    period_order = list(dict.fromkeys(combined["Period"]))
+
+                    window_days = len(buckets) * step_days
+                    window_t = co2_kg.sum() / 1000
+                    window_cost = {
+                        "Energy": float(energy_t["Cost"].sum()),
+                        "Water": float(water_t["Cost"].sum()),
+                        **{line: fixed_per_day.get(line, 0.0) * window_days for line in OPEX_LINES[2:]},
+                    }
+                    combined_cost = window_cost["Energy"] + window_cost["Water"] + window_cost.get("Maintenance", 0.0)
+                    combined_pt = (combined_cost / window_t) if window_t > 0 else None
+                    combined_prev_pt = None
+                    if energy_prev is not None and co2_prev and (water_prev is not None):
+                        combined_prev_pt = (energy_prev * cost_per_kwh + water_prev * cost_per_litre
+                                            + maint_per_day * window_days) / (co2_prev / 1000)
+                    opex_window_pt = (sum(window_cost.values()) / window_t) if window_t > 0 else None
+
+                    window_label = trend_period.lower()
+                    if daily_only and span < pd.Timedelta(days=7):
+                        window_label = "last week (water meters record daily totals)"
+                    first_day, last_day = buckets.iloc[0], buckets.iloc[-1] + pd.Timedelta(t_freq)
+                    st.caption(
+                        f"Actual plant data at the current tariffs ({_usd(cost_per_kwh, 2)}/kWh, "
+                        f"{_usd(cost_per_m3, 2)}/m³) for {window_label}: {first_day:%d %b %H:%M} to "
+                        f"{last_day:%d %b %H:%M}. Each cost is divided by the CO₂ captured in the same period "
+                        "(BAG CO₂), so it reads like the \\$/tonne figures above. Fixed lines (maintenance, "
+                        "labour, security, WW disposal, solar lease) are their quarterly cost spread evenly "
+                        "per day." + ("" if has_water else " Water readings aren't available, so water shows as \\$0.")
                     )
-                    return fill + alt.Chart(trend).mark_line(
-                        strokeWidth=2.5, color=color, point=alt.OverlayMarkDef(size=45, color=color, filled=True),
-                    ).encode(
-                        x=alt.X("Time:T", title=None, axis=alt.Axis(format=x_fmt, labelAngle=0)),
-                        y=alt.Y("PerTonne:Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f")),
-                        tooltip=[
-                            alt.Tooltip("Time:T", format="%d %b %H:%M"),
-                            alt.Tooltip("PerTonne:Q", title="$ per tonne CO₂", format="$,.0f"),
-                            alt.Tooltip("Cost:Q", title="Cost", format="$,.2f"),
-                            alt.Tooltip("Quantity:Q", title=quantity_title, format=quantity_fmt),
-                            alt.Tooltip("CO2kg:Q", title="CO₂ captured (kg)", format=",.1f"),
-                        ],
-                    ).properties(height=240)
+                    combo_col, compare_col = st.columns([3, 2], gap="medium")
 
-                def _trend_metric(label, period, previous, detail):
-                    delta = f"{(period / previous - 1):+.0%} vs previous period" if (period and previous) else None
-                    st.metric(label, f"${period:,.0f} / t" if period is not None else "—", delta,
-                              delta_color="inverse")
-                    st.caption(detail)
+                    with combo_col:
+                        delta = (f"{(combined_pt / combined_prev_pt - 1):+.0%} vs previous period"
+                                 if (combined_pt and combined_prev_pt) else None)
+                        st.metric(
+                            f"Energy + water + maintenance · {trend_period.lower()}",
+                            f"${combined_pt:,.0f} / t" if combined_pt is not None else "—", delta,
+                            delta_color="inverse",
+                        )
+                        st.caption(
+                            f"{_usd(combined_cost)} for {energy_t['Quantity'].sum():,.0f} kWh, "
+                            f"{water_t['Quantity'].sum():,.0f} L and {window_days:g} days of maintenance · "
+                            f"{window_t:,.2f} t CO₂"
+                        )
+                        combo_lines = ["Energy", "Water", "Maintenance"]
+                        combo_scale = alt.Scale(domain=combo_lines,
+                                                range=[cost_line_colors.get(l, "#888888") for l in combo_lines])
+                        combo_chart = alt.Chart(combined.dropna(subset=["PerTonne"])).mark_bar(
+                            cornerRadiusTopLeft=2, cornerRadiusTopRight=2,
+                        ).encode(
+                            x=alt.X("Period:O", sort=period_order, title=None,
+                                    scale=alt.Scale(domain=period_order, paddingInner=0.25),
+                                    axis=alt.Axis(labelAngle=0, labelOverlap=True)),
+                            y=alt.Y("PerTonne:Q", stack="zero", title="$ per tonne CO₂",
+                                    axis=alt.Axis(format="$,.0f")),
+                            color=alt.Color("Cost line:N", scale=combo_scale, sort=combo_lines,
+                                            legend=alt.Legend(orient="top", title=None)),
+                            order=alt.Order("order:Q"),
+                            tooltip=[
+                                alt.Tooltip("Time:T", format="%d %b %H:%M"),
+                                alt.Tooltip("Cost line:N"),
+                                alt.Tooltip("PerTonne:Q", title="$ per tonne CO₂", format="$,.0f"),
+                                alt.Tooltip("Cost:Q", title="Cost", format="$,.2f"),
+                                alt.Tooltip("CO2kg:Q", title="CO₂ captured (kg)", format=",.1f"),
+                            ],
+                        ).transform_calculate(
+                            order="indexof(['Energy', 'Water', 'Maintenance'], datum['Cost line'])"
+                        ).properties(height=260)
+                        _show_chart(combo_chart, use_container_width=True)
 
-                with energy_col:
-                    if cycle_ts is None or cycle_ts.empty:
-                        st.info("Energy history isn't available (no connection to the plant cycle log).")
-                    else:
-                        energy_end = cycle_ts.max()
-                        energy_cost, energy_prev = _cost_trend(
-                            cycle_ts, cycle_kwh, cost_per_kwh, energy_end, span, freq,
+                    with compare_col:
+                        st.metric(f"Total OPEX · {trend_period.lower()}",
+                                  f"${opex_window_pt:,.0f} / t" if opex_window_pt is not None else "—")
+                        st.caption(f"{_usd(sum(window_cost.values()))} across all OPEX lines · "
+                                   f"{window_t:,.2f} t CO₂")
+                        compare_df = pd.DataFrame([
+                            {"Cost line": line, "Cost": cost,
+                             "PerTonne": (cost / window_t) if window_t > 0 else 0.0,
+                             "Share": (cost / sum(window_cost.values())) if sum(window_cost.values()) > 0 else 0.0}
+                            for line, cost in window_cost.items()
+                        ]).sort_values("PerTonne", ascending=False)
+                        compare_max = max(float(compare_df["PerTonne"].max() or 0), 1.0)
+                        compare_base = alt.Chart(compare_df).encode(
+                            y=alt.Y("Cost line:N", sort=list(compare_df["Cost line"]), title=None),
+                            x=alt.X("PerTonne:Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f"),
+                                    scale=alt.Scale(domain=[0, compare_max * 1.2])),
                         )
-                        energy_trend, energy_pt, energy_prev_pt = _per_tonne_trend(
-                            energy_cost, energy_prev, cost_per_kwh, energy_end, span, freq,
+                        compare_chart = compare_base.mark_bar(
+                            size=16, cornerRadiusTopRight=4, cornerRadiusBottomRight=4,
+                        ).encode(
+                            color=alt.Color("Cost line:N", legend=None, scale=alt.Scale(
+                                domain=list(compare_df["Cost line"]),
+                                range=[cost_line_colors.get(l, "#888888") for l in compare_df["Cost line"]],
+                            )),
+                            tooltip=[
+                                alt.Tooltip("Cost line:N"),
+                                alt.Tooltip("PerTonne:Q", title="$ per tonne CO₂", format="$,.0f"),
+                                alt.Tooltip("Cost:Q", title="Cost in period", format="$,.2f"),
+                                alt.Tooltip("Share:Q", title="Share of OPEX", format=".0%"),
+                            ],
+                        ) + compare_base.mark_text(align="left", dx=4, color="#16302a", fontSize=11).encode(
+                            text=alt.Text("PerTonne:Q", format="$,.0f"),
                         )
-                        _trend_metric(
-                            f"Energy · {trend_period.lower()}", energy_pt, energy_prev_pt,
-                            f"{_usd(energy_trend['Cost'].sum())} for {energy_trend['Quantity'].sum():,.0f} kWh · "
-                            f"{energy_trend['CO2kg'].sum() / 1000:,.2f} t CO₂ · up to {energy_end:%d %b %H:%M}",
-                        )
-                        _show_chart(
-                            _trend_chart(energy_trend, CATEGORICAL[1], "kWh", ",.1f", time_fmt),
-                            use_container_width=True,
-                        )
-
-                with water_col:
-                    water_log = _water_readings_df()
-                    if water_log is None or water_log.empty:
-                        st.info("Water history isn't available (no connection to the water meter readings).")
-                    elif cycle_ts is None or cycle_ts.empty:
-                        st.info("Water per tonne needs the CO₂ captured from the plant cycle log, which isn't available.")
-                    else:
-                        daily_only = bool((water_log["ts"] == water_log["ts"].dt.normalize()).all())
-                        water_span, water_freq, water_fmt = span, freq, time_fmt
-                        if daily_only:
-                            # Readings carry a date only, so the finest trend is one point per day.
-                            water_span, water_freq, water_fmt = max(span, pd.Timedelta(days=7)), "1D", "%d %b"
-                        water_end = water_log["ts"].max()
-                        if daily_only and cycle_ts.max() < water_end.normalize() + pd.Timedelta(hours=23):
-                            # The latest day's CO2 is still coming in while its water reading is a
-                            # full-day total, so that day would overstate $/t: end on the day before.
-                            water_end = water_end.normalize() - pd.Timedelta(days=1)
-                        water_cost, water_prev = _cost_trend(
-                            water_log["ts"], water_log["litres"], cost_per_litre, water_end, water_span, water_freq,
-                        )
-                        water_trend, water_pt, water_prev_pt = _per_tonne_trend(
-                            water_cost, water_prev, cost_per_litre, water_end, water_span, water_freq,
-                        )
-                        _trend_metric(
-                            "Water · " + ("last week" if daily_only and span < pd.Timedelta(days=7)
-                                          else trend_period.lower()),
-                            water_pt, water_prev_pt,
-                            f"{_usd(water_trend['Cost'].sum())} for {water_trend['Quantity'].sum():,.0f} L "
-                            f"(boiler + cooling tower) · {water_trend['CO2kg'].sum() / 1000:,.2f} t CO₂ · up to "
-                            f"{water_end:%d %b}"
-                            + (" · meters record daily totals, so water is shown by day" if daily_only else ""),
-                        )
-                        _show_chart(
-                            _trend_chart(water_trend, CATEGORICAL[2], "Litres", ",.0f", water_fmt),
-                            use_container_width=True,
-                        )
+                        _show_chart(compare_chart.properties(height=alt.Step(30)), use_container_width=True)
 
         # ---- Row 3: annual OPEX table, all configurations ----
         with row3_box:
