@@ -685,13 +685,30 @@ REPORT_START = pd.Timestamp("2026-11-01")
 REPORT_END = None
 
 
+# Which Nelions each CAPEX line pays for; the reports only count cycles from those Nelions.
+CAPEX_ITEM_NELIONS = {
+    "Nelion 1 + Monolith": {"N1"}, "Nelion 2 + Monolith": {"N2"}, "Nelion 3 & 4 + Monolith": {"N3", "N4"},
+}
+
+
+def _module_nelions(module):
+    """Nelions in a cycle-log module name, e.g. 'N3N4-M1n3' -> {'N3', 'N4'}."""
+    import re
+    return set(re.findall(r"N\d", str(module).split("-")[0]))
+
+
 def period_cost_analysis(cycles_df, water_df, start, end, cost_per_kwh, cost_per_litre,
-                         misc_rows, capex_items, amortization_years, configuration):
+                         misc_rows, capex_items, amortization_years, configuration, nelions=None):
     """Actual plant costs for [start, end), projected to one year: energy from the cycle log
     (eTotal, by cycle start), water from the boiler and cooling-tower meters, CO2 from BAG CO2,
     fixed costs at their annual amount (quarterly / 90 x 365) and the CAPEX of `configuration`
     amortized. `end` None = up to the latest cycle. Returns a dict of the tables both report
-    formats use (headline, cost_table, daily, by_module, assumptions) and key metrics."""
+    formats use (headline, cost_table, daily, by_module, assumptions) and key metrics.
+    `nelions` (e.g. {"N3", "N4"}) limits energy, CO2 and cycles to modules on those Nelions,
+    so every cost matches the configuration's CAPEX; None counts every module."""
+    if nelions:
+        cycles_df = cycles_df[[bool(_module_nelions(m)) and _module_nelions(m) <= set(nelions)
+                               for m in cycles_df["Module"]]]
     ts = pd.to_datetime(cycles_df["start_time"], errors="coerce")
     if end is None:
         # Up to the last complete day of data: a day still being logged would give a
@@ -827,7 +844,8 @@ def period_cost_analysis(cycles_df, water_df, start, end, cost_per_kwh, cost_per
          ("Levelized cost of capture", "Total annual cost / projected annual CO2"),
          ("Fixed OPEX per year", "Quarterly cost / 90 days x 365")]
         + [(f"{name} per quarter ($)", round(d * 90, 2)) for name, d in fixed_daily]
-        + [("Energy and CO2", "Summed by each cycle's start time (eTotal kWh, BAG CO2 kg), all modules"),
+        + [("Energy and CO2", "Summed by each cycle's start time (eTotal kWh, BAG CO2 kg), "
+                              + (f"{' & '.join(sorted(nelions))} modules only" if nelions else "all modules")),
            ("Water", "Boiler water tank + cooling tower meter readings in the period")],
         columns=["Assumption", "Value"],
     )
@@ -1039,7 +1057,8 @@ def build_dashboard_pdf(info, kpis, hero_note, pt_lines, opex_lines, config_rows
         # Page 3: actual plant data for the report period
         if actual is not None:
             fig = new_page("Actual plant data", f"{actual['period_label']} ({actual['days']} days of records), "
-                                                f"projected to one year · {info['configuration']} CAPEX")
+                                                f"projected to one year · {info['configuration']}: "
+                                                f"{info['nelions']} cycles and CAPEX only")
             m = actual["metrics"]
             metric_df = pd.DataFrame([
                 ("Levelized cost of capture", money(m["levelized"], 2) + " / t"),
@@ -5179,6 +5198,7 @@ with tab5:
             "start": REPORT_START, "end": REPORT_END, "cost_per_kwh": cost_per_kwh, "cost_per_litre": cost_per_litre,
             "misc_rows": misc_opex_rows, "capex_items": report_capex, "amortization_years": amortization_years,
             "configuration": focus,
+            "nelions": set().union(*[CAPEX_ITEM_NELIONS.get(item, set()) for item in report_capex]) or None,
         }
         opex_year_df = pd.DataFrame(
             {"Cost line": OPEX_LINES + ["Total OPEX"],
@@ -5203,6 +5223,7 @@ with tab5:
             ("Capacity factor (dashboard)", f"{capacity_factor:.0%}"),
             ("Boiler water (dashboard)", f"{boiler_water_l_day:,.1f} L/day"),
             ("Cooling tower water (dashboard)", f"{cooling_tower_l_day:,.1f} L/day"),
+            ("Nelions counted", " & ".join(sorted(analysis_kwargs["nelions"] or [])) or "all"),
             ("CAPEX items", ", ".join(report_capex) or "none"),
             ("CAPEX total", f"${sum(report_capex.values()):,.2f}"),
             ("Amortization", f"{amortization_years:g} years"),
@@ -5216,6 +5237,7 @@ with tab5:
                 data=functools.partial(
                     build_dashboard_pdf,
                     {"configuration": focus, "period": report_label, "capacity": f"{capacity_factor:.0%}",
+                     "nelions": " & ".join(sorted(analysis_kwargs["nelions"] or [])) or "all Nelions",
                      "years": f"{amortization_years:g}", "generated": f"{pd.Timestamp.now():%d %b %Y %H:%M}"},
                     [("Levelized cost of capture", f"${focus_lc:,.0f}" if focus_lc is not None else "—", "per tonne CO₂"),
                      ("CAPEX", f"${per_tonne(focus, focus_capex):,.0f}" if focus_lc is not None else "—", "per tonne CO₂"),
