@@ -294,13 +294,14 @@ def _plant_cycles_df():
         return None
 
 WATER_METERS = {"BOILER_WATER_TANK": "Boiler water", "COOLING_TOWER": "Cooling tower"}
-WATER_AVERAGE_DAYS = 7
+# The boiler/cooling-tower water default is the daily average from this date onward.
+WATER_DATA_SINCE = pd.Timestamp("2026-11-01")
 
 
 @st.cache_data(ttl=300)
-def _daily_water_by_meter(days=WATER_AVERAGE_DAYS):
+def _daily_water_by_meter(since=WATER_DATA_SINCE):
     """Average litres per day for each water meter (boiler water tank, cooling tower)
-    over that meter's most recent `days` days with readings, from water_meter_readings.
+    over the days with readings on or after `since`, from water_meter_readings.
     Readings on the same day are summed first. Returns {"avg": {meter: L/day},
     "first": date, "last": date}, or None if the query fails or there are no rows."""
     try:
@@ -313,12 +314,13 @@ def _daily_water_by_meter(days=WATER_AVERAGE_DAYS):
         df["volume_liters"] = pd.to_numeric(df["volume_liters"], errors="coerce")
         df["reading_date"] = pd.to_datetime(df["reading_date"]).dt.date
         df = df.dropna(subset=["reading_date", "volume_liters"])
+        df = df[df["reading_date"] >= since.date()]
         if df.empty:
             return None
         avg, dates = {}, []
         for meter in WATER_METERS:
             daily = (df[df["meter_code"] == meter].groupby("reading_date")["volume_liters"]
-                     .sum().sort_index().tail(days))
+                     .sum().sort_index())
             avg[meter] = float(daily.mean()) if len(daily) else 0.0
             dates.extend(daily.index)
         return {"avg": avg, "first": min(dates), "last": max(dates)}
@@ -4319,7 +4321,7 @@ with tab5:
             }
             if live_water:
                 st.caption(
-                    f"Defaults are the metered average over the last {WATER_AVERAGE_DAYS} days "
+                    f"Defaults are the metered daily average since {WATER_DATA_SINCE:%d %b %Y} "
                     f"({live_water['first']} to {live_water['last']}). Water per cycle = "
                     f"{water_per_day_l:,.1f} L/day ÷ cycles per day."
                 )
