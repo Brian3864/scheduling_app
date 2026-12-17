@@ -1888,7 +1888,7 @@ with tab3:
         # Only cycles/stage-duration rows logged on or after this date feed the 4-4
         # config's Duration/Energy/Yield defaults, to reflect a process change made
         # on the plant around then rather than being diluted by older behavior.
-        TAB3_44_DATA_SINCE = pd.Timestamp("2026-11-18")
+        TAB3_44_DATA_SINCE = pd.Timestamp("2026-11-01")
         TAB3_44_YIELD_FORMULA = {"A": [("N3N4-M1n3", 1)], "B": [("N3N4-M2n4", 1)]}
         # Both groups' real physical modules now match their Duration/Energy/Yield
         # source exactly (Group A = N3N4-M1n3's own decode, Group B = N3N4-M2n4's
@@ -1940,7 +1940,7 @@ with tab3:
             f"N3N4-M1n3, Group B from N3N4-M2n4 -- rows logged on or after "
             f"{TAB3_44_DATA_SINCE.date()} only."
         )
-        PHASE_DURATIONS_TAB3_44_VERSION = 3
+        PHASE_DURATIONS_TAB3_44_VERSION = 4
         get_versioned_default_table(
             "phase_durations_tab3_44", ["Phase", "Group A (min)", "Group B (min)"], PHASE_DURATIONS_TAB3_44_VERSION,
             lambda: pd.DataFrame({
@@ -1975,7 +1975,7 @@ with tab3:
             f"Only cycles on or after {TAB3_44_DATA_SINCE.date()} are averaged. Edit per pair "
             f"if a pair's real output differs."
         )
-        ENERGY_YIELD_TAB3_44_VERSION = 4
+        ENERGY_YIELD_TAB3_44_VERSION = 5
         get_versioned_default_table(
             "energy_yield_tab3_44", ["Pair", "Energy per Cycle (kWh)", "Yield per Cycle (kg CO2)"], ENERGY_YIELD_TAB3_44_VERSION,
             lambda: pd.DataFrame({
