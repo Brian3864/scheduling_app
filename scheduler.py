@@ -4862,9 +4862,6 @@ with tab5:
                                 "PerTonne": (float(costs[i]) / tonnes) if tonnes > 0 else None,
                             })
                     combined = pd.DataFrame(combined_rows)
-                    label_fmt = t_fmt if t_freq in ("1h", "1D") else "%d %b %H:%M"
-                    combined["Period"] = combined["Time"].dt.strftime(label_fmt)
-                    period_order = list(dict.fromkeys(combined["Period"]))
 
                     window_days = len(buckets) * step_days
                     window_t = co2_kg.sum() / 1000
@@ -4911,17 +4908,14 @@ with tab5:
                         combo_lines = ["Energy", "Water", "Maintenance"]
                         combo_scale = alt.Scale(domain=combo_lines,
                                                 range=[cost_line_colors.get(l, "#888888") for l in combo_lines])
-                        combo_chart = alt.Chart(combined.dropna(subset=["PerTonne"])).mark_bar(
-                            cornerRadiusTopLeft=2, cornerRadiusTopRight=2,
+                        # One line per cost; periods with no CO2 captured leave a gap in the lines.
+                        combo_chart = alt.Chart(combined).mark_line(
+                            strokeWidth=2.5, point=alt.OverlayMarkDef(size=45, filled=True),
                         ).encode(
-                            x=alt.X("Period:O", sort=period_order, title=None,
-                                    scale=alt.Scale(domain=period_order, paddingInner=0.25),
-                                    axis=alt.Axis(labelAngle=0, labelOverlap=True)),
-                            y=alt.Y("PerTonne:Q", stack="zero", title="$ per tonne CO₂",
-                                    axis=alt.Axis(format="$,.0f")),
+                            x=alt.X("Time:T", title=None, axis=alt.Axis(format=t_fmt, labelAngle=0)),
+                            y=alt.Y("PerTonne:Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f")),
                             color=alt.Color("Cost line:N", scale=combo_scale, sort=combo_lines,
                                             legend=alt.Legend(orient="top", title=None)),
-                            order=alt.Order("order:Q"),
                             tooltip=[
                                 alt.Tooltip("Time:T", format="%d %b %H:%M"),
                                 alt.Tooltip("Cost line:N"),
@@ -4929,8 +4923,6 @@ with tab5:
                                 alt.Tooltip("Cost:Q", title="Cost", format="$,.2f"),
                                 alt.Tooltip("CO2kg:Q", title="CO₂ captured (kg)", format=",.1f"),
                             ],
-                        ).transform_calculate(
-                            order="indexof(['Energy', 'Water', 'Maintenance'], datum['Cost line'])"
                         ).properties(height=260)
                         _show_chart(combo_chart, use_container_width=True)
 
