@@ -4787,7 +4787,7 @@ with tab5:
                 ])
                 st.dataframe(ops_df, use_container_width=True, hide_index=True)
 
-        # ---- Live OPEX trend: energy + water + maintenance over time, and every OPEX line compared ----
+        # ---- Live OPEX trend: energy + water + maintenance, and total OPEX, over time ----
         TREND_WINDOWS = {
             "Last 24 hours": (pd.Timedelta(hours=24), "1h", "%H:%M"),
             "Last week": (pd.Timedelta(days=7), "6h", "%d %b"),
@@ -4890,7 +4890,7 @@ with tab5:
                         "labour, security, WW disposal, solar lease) are their quarterly cost spread evenly "
                         "per day." + ("" if has_water else " Water readings aren't available, so water shows as \\$0.")
                     )
-                    combo_col, compare_col = st.columns([3, 2], gap="medium")
+                    combo_col, compare_col = st.columns(2, gap="medium")
 
                     with combo_col:
                         delta = (f"{(combined_pt / combined_prev_pt - 1):+.0%} vs previous period"
@@ -4927,39 +4927,49 @@ with tab5:
                         _show_chart(combo_chart, use_container_width=True)
 
                     with compare_col:
+                        opex_prev_pt = None
+                        if energy_prev is not None and co2_prev and (water_prev is not None):
+                            opex_prev_pt = (energy_prev * cost_per_kwh + water_prev * cost_per_litre
+                                            + sum(fixed_per_day.get(l, 0.0) for l in OPEX_LINES[2:]) * window_days
+                                            ) / (co2_prev / 1000)
                         st.metric(f"Total OPEX · {trend_period.lower()}",
-                                  f"${opex_window_pt:,.0f} / t" if opex_window_pt is not None else "—")
+                                  f"${opex_window_pt:,.0f} / t" if opex_window_pt is not None else "—",
+                                  (f"{(opex_window_pt / opex_prev_pt - 1):+.0%} vs previous period"
+                                   if (opex_window_pt and opex_prev_pt) else None),
+                                  delta_color="inverse")
                         st.caption(f"{_usd(sum(window_cost.values()))} across all OPEX lines · "
                                    f"{window_t:,.2f} t CO₂")
-                        compare_df = pd.DataFrame([
-                            {"Cost line": line, "Cost": cost,
-                             "PerTonne": (cost / window_t) if window_t > 0 else 0.0,
-                             "Share": (cost / sum(window_cost.values())) if sum(window_cost.values()) > 0 else 0.0}
-                            for line, cost in window_cost.items()
-                        ]).sort_values("PerTonne", ascending=False)
-                        compare_max = max(float(compare_df["PerTonne"].max() or 0), 1.0)
-                        compare_base = alt.Chart(compare_df).encode(
-                            y=alt.Y("Cost line:N", sort=list(compare_df["Cost line"]), title=None),
-                            x=alt.X("PerTonne:Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f"),
-                                    scale=alt.Scale(domain=[0, compare_max * 1.2])),
-                        )
-                        compare_chart = compare_base.mark_bar(
-                            size=16, cornerRadiusTopRight=4, cornerRadiusBottomRight=4,
+                        # Total OPEX per period: energy + water + every fixed line's daily share.
+                        fixed_all_per_day = sum(fixed_per_day.get(line, 0.0) for line in OPEX_LINES[2:])
+                        total_cost = (energy_t["Cost"].to_numpy() + water_t["Cost"].to_numpy()
+                                      + fixed_all_per_day * step_days)
+                        total_df = pd.DataFrame({
+                            "Time": buckets, "Cost": total_cost, "CO2kg": co2_kg,
+                            "PerTonne": [(c / (kg / 1000)) if kg > 0 else None for c, kg in zip(total_cost, co2_kg)],
+                        })
+                        total_color = "#11694f"
+                        total_x = alt.X("Time:T", title=None, axis=alt.Axis(format=t_fmt, labelAngle=0))
+                        total_y = alt.Y("PerTonne:Q", title="$ per tonne CO₂", axis=alt.Axis(format="$,.0f"))
+                        total_chart = alt.Chart(total_df).mark_area(
+                            opacity=0.3,
+                            color=alt.Gradient(
+                                gradient="linear", x1=1, x2=1, y1=1, y2=0,
+                                stops=[alt.GradientStop(color="#ffffff", offset=0),
+                                       alt.GradientStop(color=total_color, offset=1)],
+                            ),
+                        ).encode(x=total_x, y=total_y) + alt.Chart(total_df).mark_line(
+                            strokeWidth=2.5, color=total_color,
+                            point=alt.OverlayMarkDef(size=45, color=total_color, filled=True),
                         ).encode(
-                            color=alt.Color("Cost line:N", legend=None, scale=alt.Scale(
-                                domain=list(compare_df["Cost line"]),
-                                range=[cost_line_colors.get(l, "#888888") for l in compare_df["Cost line"]],
-                            )),
+                            x=total_x, y=total_y,
                             tooltip=[
-                                alt.Tooltip("Cost line:N"),
-                                alt.Tooltip("PerTonne:Q", title="$ per tonne CO₂", format="$,.0f"),
-                                alt.Tooltip("Cost:Q", title="Cost in period", format="$,.2f"),
-                                alt.Tooltip("Share:Q", title="Share of OPEX", format=".0%"),
+                                alt.Tooltip("Time:T", format="%d %b %H:%M"),
+                                alt.Tooltip("PerTonne:Q", title="Total OPEX $ per tonne CO₂", format="$,.0f"),
+                                alt.Tooltip("Cost:Q", title="Total OPEX cost", format="$,.2f"),
+                                alt.Tooltip("CO2kg:Q", title="CO₂ captured (kg)", format=",.1f"),
                             ],
-                        ) + compare_base.mark_text(align="left", dx=4, color="#16302a", fontSize=11).encode(
-                            text=alt.Text("PerTonne:Q", format="$,.0f"),
                         )
-                        _show_chart(compare_chart.properties(height=alt.Step(30)), use_container_width=True)
+                        _show_chart(total_chart.properties(height=260), use_container_width=True)
 
         # ---- Row 3: annual OPEX table, all configurations ----
         with row3_box:
